@@ -1,3 +1,9 @@
+# Node & Cloudflare build output
+node_modules/
+.cloudflare/
+.wrangler/
+public/
+
 # Python & Moi truong ao
 .venv/
 venv/

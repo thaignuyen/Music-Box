@@ -8,8 +8,10 @@ Module bao mat cot loi cho Local Playlist Music:
 """
 
 from collections import defaultdict, deque
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 from io import BytesIO
 from pathlib import Path
 import time
@@ -72,8 +74,17 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    """So khop mat khau nguoi dung nhap voi chuoi hash trong database."""
+    """So khop mat khau nguoi dung nhap voi chuoi hash Argon2 hoac PBKDF2-SHA256 (Cloudflare Worker)."""
     try:
+        if password_hash.startswith("$pbkdf2-sha256$"):
+            parts = password_hash.split("$")
+            if len(parts) != 5:
+                return False
+            iterations = int(parts[2])
+            salt = base64.b64decode(parts[3])
+            expected = base64.b64decode(parts[4])
+            derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, dklen=len(expected))
+            return hmac.compare_digest(derived, expected)
         return _ph.verify(password_hash, password)
     except VerifyMismatchError:
         return False

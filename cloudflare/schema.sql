@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL
 );
 
+-- 6. Bang luu tru media du phong tren D1 (khi Cloudflare R2 chua duoc bat)
+CREATE TABLE IF NOT EXISTS media_objects (
+    storage_key TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    chunk_size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_chunks (
+    storage_key TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (storage_key, chunk_index),
+    FOREIGN KEY (storage_key) REFERENCES media_objects(storage_key) ON DELETE CASCADE
+);
+
 -- Chi muc tang toc tim kiem va loc du lieu public / phe duyet
 CREATE INDEX IF NOT EXISTS idx_users_approval ON users(approval_status);
 CREATE INDEX IF NOT EXISTS idx_albums_public ON albums(is_public);

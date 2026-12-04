@@ -1,0 +1,96 @@
+/**
+ * Unit tests for Cloudflare Worker core security, Range parsing, and audio metadata logic.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// Import pure TypeScript helpers directly via Node 24+ built-in type stripping
+import {
+  checkAudioMagic,
+  checkImageMagic,
+  checkVoiceMagic,
+  createAccessToken,
+  createRefreshToken,
+  decodeJwt,
+  extractAudioDuration,
+  hashPassword,
+  verifyPassword,
+} from "../worker/src/security.ts";
+import { parseRangeHeader } from "../worker/src/storage.ts";
+
+const TEST_ENV = {
+  JWT_SECRET_KEY: "test-secret-key-at-least-32-characters-long-1234",
+  JWT_ACCESS_EXPIRE_MINUTES: "30",
+  JWT_REFRESH_EXPIRE_DAYS: "7",
+};
+
+test("PBKDF2-SHA256 password hash and verify", async () => {
+  const hash = await hashPassword("SuperSecret123!");
+  assert.ok(hash.startsWith("$pbkdf2-sha256$100000$"));
+  assert.equal(await verifyPassword("SuperSecret123!", hash), true);
+  assert.equal(await verifyPassword("WrongPassword", hash), false);
+});
+
+test("JWT access and refresh token sign/verify", async () => {
+  const access = await createAccessToken(7, "admin", "admin", TEST_ENV);
+  const decoded = await decodeJwt(access, TEST_ENV, "access");
+  assert.equal(decoded.sub, "7");
+  assert.equal(decoded.username, "admin");
+  assert.equal(decoded.role, "admin");
+  assert.equal(decoded.type, "access");
+
+  await assert.rejects(() => decodeJwt(access, TEST_ENV, "refresh"));
+
+  const { rawToken, tokenHash, expiresAtIso } = await createRefreshToken(7, TEST_ENV);
+  assert.equal(tokenHash.length, 64);
+  assert.ok(Date.parse(expiresAtIso) > Date.now());
+  const decodedRef = await decodeJwt(rawToken, TEST_ENV, "refresh");
+  assert.equal(decodedRef.sub, "7");
+  assert.equal(decodedRef.type, "refresh");
+});
+
+test("Magic byte validation for audio, voice, and images", () => {
+  const mp3 = new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.equal(checkAudioMagic(".mp3", mp3), true);
+  assert.equal(checkAudioMagic(".wav", mp3), false);
+
+  const wav = new TextEncoder().encode("RIFF\x24\x00\x00\x00WAVEfmt ");
+  assert.equal(checkAudioMagic(".wav", wav), true);
+
+  const ogg = new TextEncoder().encode("OggS\x00\x02\x00\x00\x00\x00\x00\x00");
+  assert.equal(checkVoiceMagic(".ogg", ogg), true);
+
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  assert.equal(checkImageMagic(".png", png), true);
+  assert.equal(checkImageMagic(".jpg", png), false);
+});
+
+test("WAV audio duration extraction", () => {
+  // Minimal 44-byte WAV header: 1 second at 8000 Hz, 16-bit mono (byteRate = 16000, data = 32000 -> 2s)
+  const buf = new ArrayBuffer(44);
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  bytes.set(new TextEncoder().encode("RIFF"), 0);
+  view.setUint32(4, 36 + 32000, true);
+  bytes.set(new TextEncoder().encode("WAVEfmt "), 8);
+  view.setUint32(16, 16, true); // fmt chunk size
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 8000, true); // sampleRate
+  view.setUint32(28, 16000, true); // byteRate
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  bytes.set(new TextEncoder().encode("data"), 36);
+  view.setUint32(40, 32000, true);
+
+  assert.equal(extractAudioDuration(bytes, ".wav"), 2);
+});
+
+test("HTTP Range header RFC 9110 parsing", () => {
+  assert.deepEqual(parseRangeHeader("bytes=0-99", 1000), { start: 0, end: 99 });
+  assert.deepEqual(parseRangeHeader("bytes=500-", 1000), { start: 500, end: 999 });
+  assert.deepEqual(parseRangeHeader("bytes=-200", 1000), { start: 800, end: 999 });
+  assert.deepEqual(parseRangeHeader("bytes=900-5000", 1000), { start: 900, end: 999 });
+  assert.throws(() => parseRangeHeader("bytes=1000-1200", 1000));
+  assert.throws(() => parseRangeHeader("items=0-10", 1000));
+});

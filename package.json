@@ -1,0 +1,21 @@
+{
+  "name": "music-box",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:assets": "node scripts/prepare-assets.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run prepare:assets && cf build",
+    "dev": "npm run prepare:assets && cf dev",
+    "deploy": "npm run prepare:assets && cf deploy",
+    "deploy:dry-run": "npm run prepare:assets && cf deploy --dry-run",
+    "test:worker": "node --test tests/worker.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.9",
+    "cf": "^1.0.0-rc.7",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1"
+  }
+}
