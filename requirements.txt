@@ -1,0 +1,21 @@
+# ==========================================================
+# Danh sach thu vien Python toi gian cho Local Playlist Music
+# ==========================================================
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+sqlalchemy==2.0.36
+alembic==1.14.0
+PyJWT==2.10.1
+argon2-cffi==23.1.0
+boto3==1.35.90
+httpx==0.28.1
+python-multipart==0.0.20
+python-dotenv==1.0.1
+mutagen==1.47.0
+yt-dlp==2026.11.23
+yt-dlp-ejs==0.8.0
+imageio-ffmpeg==0.8.2
+pywebview==6.2.1
+pillow==13.0.0
+edge-tts==7.4.2
+pytest==8.3.4

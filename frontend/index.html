@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Playlist Music</title>
+  <link rel="icon" type="image/png" href="/assets/app_icon.png" />
+  <!-- Font Inter toi gian giong phong cach ChatGPT -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <!-- ================= HEADER ================= -->
+  <header class="app-header">
+    <!-- Logo ung dung (click de quay ve trang chu ma khong dung nhac) -->
+    <a href="#home" id="logoLink" class="brand-logo" aria-label="Local Playlist Trang chu">
+      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 18V5l12-2v13"></path>
+        <circle cx="6" cy="18" r="3" fill="currentColor"></circle>
+        <circle cx="18" cy="16" r="3" fill="currentColor"></circle>
+      </svg>
+      <span>Local Playlist</span>
+    </a>
+
+    <!-- Thanh tim kiem bai hat va album -->
+    <div class="search-box">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="8"></circle>
+        <path d="m21 21-4.35-4.35"></path>
+      </svg>
+      <input
+        type="search"
+        id="searchInput"
+        placeholder="Search songs, albums..."
+        autocomplete="off"
+        aria-label="Tim kiem bai hat hoac album"
+      />
+    </div>
+
+    <!-- Khu vuc nut Dang nhap / Thong tin User khi da dang nhap -->
+    <div class="header-actions" id="authHeaderArea"></div>
+  </header>
+
+  <!-- ================= NOI DUNG CHINH + ADMIN PANEL ================= -->
+  <div class="workspace-layout" id="workspaceLayout">
+    <!-- Phan thu vien nhac chinh (Album Carousel + Danh sach bai hat) -->
+    <main class="main-content" id="mainContent">
+      <!-- Khu vuc Album Carousel keo ngang -->
+      <section class="section-block" id="albumSection">
+        <div class="section-header">
+          <h2 class="section-title">Album Nhạc</h2>
+          <span class="section-meta" id="albumCountLabel"></span>
+        </div>
+        <div id="albumCarouselMount"></div>
+      </section>
+
+      <!-- Thanh trang thai khi dang loc theo 1 album cu the -->
+      <div id="selectedAlbumBanner" class="album-banner hidden"></div>
+
+      <!-- Khu vuc Danh sach bai hat -->
+      <section class="section-block" id="songSection">
+        <div class="section-header">
+          <h2 class="section-title" id="songSectionTitle">Nhạc Đề Xuất</h2>
+          <span class="section-meta" id="songCountLabel"></span>
+        </div>
+        <div id="songListMount" class="song-list"></div>
+      </section>
+    </main>
+
+    <!-- Admin Panel ben phai (chi hien thi khi Admin dang nhap va bat panel) -->
+    <aside class="admin-panel hidden" id="adminPanel" aria-label="Admin Panel">
+      <div class="admin-panel-header" id="adminPanelHeader">
+        <div class="admin-panel-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <span>Admin Panel</span>
+        </div>
+        <div class="admin-panel-header-actions">
+          <button
+            type="button"
+            class="icon-btn admin-collapse-btn"
+            id="collapseAdminPanelBtn"
+            title="Thu gọn Admin Panel"
+            aria-label="Thu gọn Admin Panel"
+            aria-expanded="true"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="18 15 12 9 6 15"></polyline>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="closeAdminPanelBtn" title="Đóng Admin Panel" aria-label="Đóng Admin Panel">&times;</button>
+        </div>
+      </div>
+      <div class="admin-panel-body" id="adminPanelBody">
+        <nav class="admin-sidebar" id="adminSidebarMount"></nav>
+        <div class="admin-content" id="adminContentMount"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ================= TRINH PHAT NHAC TOAN MAN HINH ================= -->
+  <section
+    class="fullscreen-player hidden"
+    id="fullscreenPlayerMount"
+    aria-label="Trình phát nhạc toàn màn hình"
+  ></section>
+
+  <!-- ================= QUEUE DRAWER (HANG DOI PHAT NHAC) ================= -->
+  <div class="queue-drawer hidden" id="queueDrawer">
+    <div class="queue-header">
+      <span>Hàng đợi phát</span>
+      <button type="button" class="icon-btn" id="closeQueueBtn">&times;</button>
+    </div>
+    <div class="queue-list" id="queueListMount"></div>
+  </div>
+
+  <!-- ================= TRINH PHAT NHAC CO DINH DUOI DAY ================= -->
+  <footer class="music-player" id="musicPlayerMount"></footer>
+
+  <!-- ================= MODAL DANG NHAP / SUA METADATA ================= -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-card" id="modalCard" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Thong bao nhanh (Toast) -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- Banner cau thoai chao khi mo Music -->
+  <div class="greeting-banner hidden" id="greetingBanner" role="status" aria-live="polite"></div>
+
+  <!-- Khoi chay ung dung bang ES Modules (khong can bundler) -->
+  <script type="module" src="/js/app.js?v=2"></script>
+</body>
+</html>
