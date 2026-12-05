@@ -6,9 +6,24 @@
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
+function isMobileBrowser() {
+  if (typeof navigator === "undefined" || typeof window === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+    return true;
+  }
+  return Boolean(
+    window.matchMedia &&
+      window.matchMedia("(pointer: coarse)").matches &&
+      (navigator.maxTouchPoints || 0) > 0
+  );
+}
+
 export class AudioAnalyser {
-  constructor(audioEl) {
+  constructor(audioEl, { isBackgroundEnabled } = {}) {
     this.audio = audioEl;
+    this.isBackgroundEnabled =
+      typeof isBackgroundEnabled === "function" ? isBackgroundEnabled : () => true;
     this.ctx = null;
     this.source = null;
     this.analyser = null;
@@ -30,6 +45,11 @@ export class AudioAnalyser {
   /** Ket noi an toan 1 lan voi <audio> (goi trong user gesture / su kien play) */
   ensureConnected() {
     if (this.failed || !this.audio) return false;
+    // Tren trinh duyet dien thoai, giu <audio> phat native (khong route qua Web Audio API)
+    // de he dieu hanh khong ngat am thanh khi khoa man hinh hoac chuyen app ra nen.
+    if (!this.ctx && isMobileBrowser() && this.isBackgroundEnabled()) {
+      return false;
+    }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
       this.failed = true;
@@ -58,6 +78,13 @@ export class AudioAnalyser {
     } catch {
       this.failed = true;
       return false;
+    }
+  }
+
+  /** Dam bao AudioContext khong bi treo o trang thai suspended khi quay lai tab */
+  resumeIfNeeded() {
+    if (this.ctx && this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
     }
   }
 

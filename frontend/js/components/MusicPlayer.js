@@ -16,6 +16,7 @@ import { createVolumeControl } from "./VolumeControl.js";
 
 const PLAYER_STATE_KEY = "lpm_player_state";
 const RECENT_SONGS_KEY = "lpm_recent_songs";
+const BACKGROUND_PLAYBACK_KEY = "lpm_background_playback";
 const MAX_RECENT_HISTORY = 30;
 
 export class MusicPlayer {
@@ -26,11 +27,25 @@ export class MusicPlayer {
     this.onTimeUpdate = onTimeUpdate || (() => {});
     this.onFullscreenChange = onFullscreenChange || (() => {});
 
+    this.backgroundPlayback = this._restoreBackgroundPlayback();
+
     // The <audio> duy nhat duoc giu song xuyen suot phien lam viec
     this.audio = new Audio();
     this.audio.crossOrigin = "anonymous";
     this.audio.preload = "metadata";
-    this.analyser = new AudioAnalyser(this.audio);
+    this.audio.setAttribute("playsinline", "");
+    this.audio.setAttribute("webkit-playsinline", "");
+    this.audio.setAttribute("x-webkit-airplay", "allow");
+    this.audio.setAttribute("aria-hidden", "true");
+    this.audio.style.cssText =
+      "position:fixed;width:0;height:0;opacity:0;pointer-events:none;left:-9999px;top:-9999px;";
+    if (document.body) {
+      document.body.appendChild(this.audio);
+    }
+
+    this.analyser = new AudioAnalyser(this.audio, {
+      isBackgroundEnabled: () => this.backgroundPlayback,
+    });
 
     // Trang thai phat nhac mac dinh
     this.queue = [];
@@ -43,12 +58,49 @@ export class MusicPlayer {
     this.repeatMode = "off"; // 'off' | 'all' | 'one'
     this.volume = 0.85;
     this._pendingRestoreTime = 0;
+    this._lastMediaPosSync = 0;
     this.recentSongs = [];
 
     this._restoreState();
     this._renderShell();
     this._bindAudioEvents();
+    this._bindBackgroundEvents();
+    this._syncMediaSessionHandlers();
     this._renderCurrentTrack();
+  }
+
+  /** Doc tuy chon phat tren nen dien thoai tu localStorage (mac dinh bat) */
+  _restoreBackgroundPlayback() {
+    try {
+      const raw = localStorage.getItem(BACKGROUND_PLAYBACK_KEY);
+      if (raw === null) return true;
+      return raw === "true" || raw === "1";
+    } catch {
+      return true;
+    }
+  }
+
+  /** Lay trang thai bat/tat che do phat tren nen */
+  getBackgroundPlayback() {
+    return this.backgroundPlayback;
+  }
+
+  /** Bat/tat che do phat tren nen (khong dung Picture-in-Picture) */
+  setBackgroundPlayback(enabled) {
+    this.backgroundPlayback = Boolean(enabled);
+    try {
+      localStorage.setItem(BACKGROUND_PLAYBACK_KEY, String(this.backgroundPlayback));
+    } catch {
+      // Bo qua neu trinh duyet chan localStorage
+    }
+    this._syncMediaSessionHandlers();
+    if (this.backgroundPlayback) {
+      this._updateMediaSessionMetadata();
+      this._updateMediaSessionPlaybackState();
+      this._updateMediaSessionPositionState();
+    }
+    this.onStateChange();
+    return this.backgroundPlayback;
   }
 
   /** Lay bai hat dang chon hien tai */
@@ -328,11 +380,17 @@ export class MusicPlayer {
         this._pendingRestoreTime = 0;
       }
       this._syncTimeUI();
+      this._updateMediaSessionPositionState();
     });
 
     let lastSavedSec = -1;
     this.audio.addEventListener("timeupdate", () => {
       this._syncTimeUI();
+      const now = Date.now();
+      if (now - this._lastMediaPosSync >= 1000) {
+        this._lastMediaPosSync = now;
+        this._updateMediaSessionPositionState();
+      }
       const sec = Math.floor(this.audio.currentTime);
       if (sec !== lastSavedSec && sec % 3 === 0) {
         lastSavedSec = sec;
@@ -348,12 +406,17 @@ export class MusicPlayer {
         this._recordRecentSong(current);
       }
       this._syncPlayButton();
+      this._updateMediaSessionMetadata();
+      this._updateMediaSessionPlaybackState();
+      this._updateMediaSessionPositionState();
       this.onStateChange();
     });
 
     this.audio.addEventListener("pause", () => {
       this.isPlaying = false;
       this._syncPlayButton();
+      this._updateMediaSessionPlaybackState();
+      this._updateMediaSessionPositionState();
       this._persistState();
       this.onStateChange();
     });
@@ -374,9 +437,185 @@ export class MusicPlayer {
       if (!current) return;
       this.isPlaying = false;
       this._syncPlayButton();
+      this._updateMediaSessionPlaybackState();
       showToast(`Không thể phát "${current.title}" (file không tồn tại hoặc bị hạn chế)`, true);
       this.onStateChange();
     });
+  }
+
+  /** Lang nghe su kien chuyen tab / khoa man hinh de phat tren nen hoac tam dung theo cai dat */
+  _bindBackgroundEvents() {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this._persistState();
+        if (!this.backgroundPlayback && !this.audio.paused) {
+          this.audio.pause();
+        }
+        return;
+      }
+
+      if (this.isPlaying) {
+        this.analyser.resumeIfNeeded();
+      }
+      this._updateMediaSessionPlaybackState();
+      this._updateMediaSessionPositionState();
+    });
+
+    window.addEventListener("pagehide", () => {
+      this._persistState();
+    });
+  }
+
+  /** Chuyen URL tuong doi thanh URL tuyet doi cho Media Session artwork */
+  _resolveArtworkUrl(rawUrl) {
+    try {
+      return new URL(rawUrl, window.location.origin).href;
+    } catch {
+      return "";
+    }
+  }
+
+  /** Dang ky / go bo nut dieu khien Media Session (man hinh khoa & notification tren dien thoai) */
+  _syncMediaSessionHandlers() {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+
+    const actions = [
+      ["play", () => {
+        if (this.audio.paused) this.togglePlay();
+      }],
+      ["pause", () => {
+        if (!this.audio.paused) this.audio.pause();
+      }],
+      ["previoustrack", () => this.prev()],
+      ["nexttrack", () => this.next()],
+      ["stop", () => {
+        this.audio.pause();
+        this.audio.currentTime = 0;
+        this._syncTimeUI();
+      }],
+      ["seekbackward", (details) => {
+        const offset = details?.seekOffset || 10;
+        this.audio.currentTime = Math.max(0, (this.audio.currentTime || 0) - offset);
+        this._syncTimeUI();
+        this._updateMediaSessionPositionState();
+      }],
+      ["seekforward", (details) => {
+        const offset = details?.seekOffset || 10;
+        const dur = isFinite(this.audio.duration) ? this.audio.duration : Infinity;
+        this.audio.currentTime = Math.min(dur, (this.audio.currentTime || 0) + offset);
+        this._syncTimeUI();
+        this._updateMediaSessionPositionState();
+      }],
+      ["seekto", (details) => {
+        if (typeof details?.seekTime !== "number" || !isFinite(details.seekTime)) return;
+        if (details.fastSeek && typeof this.audio.fastSeek === "function") {
+          this.audio.fastSeek(details.seekTime);
+        } else {
+          this.audio.currentTime = Math.max(0, details.seekTime);
+        }
+        this._syncTimeUI();
+        this._updateMediaSessionPositionState();
+      }],
+    ];
+
+    for (const [action, handler] of actions) {
+      try {
+        ms.setActionHandler(action, this.backgroundPlayback ? handler : null);
+      } catch {
+        // Trinh duyet khong ho tro action nay
+      }
+    }
+
+    if (!this.backgroundPlayback) {
+      try {
+        ms.metadata = null;
+        ms.playbackState = "none";
+      } catch {
+        // Bo qua
+      }
+    }
+  }
+
+  /** Cap nhat thong tin bai hat & anh bia len man hinh khoa dien thoai */
+  _updateMediaSessionMetadata() {
+    if (
+      !this.backgroundPlayback ||
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      typeof window.MediaMetadata !== "function"
+    ) {
+      return;
+    }
+
+    const song = this.getCurrentSong();
+    if (!song) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+
+    const coverSrc = song.cover_url
+      ? this._resolveArtworkUrl(withMediaAuth(song.cover_url))
+      : this._resolveArtworkUrl("/assets/app_icon.png");
+
+    const artwork = coverSrc
+      ? [
+          { src: coverSrc, sizes: "192x192", type: "image/png" },
+          { src: coverSrc, sizes: "512x512", type: "image/png" },
+        ]
+      : [];
+
+    try {
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: song.title || "Local Playlist",
+        artist: song.artist || "Không rõ nghệ sĩ",
+        album: song.album_title || this.contextMeta?.title || "Local Playlist Music",
+        artwork,
+      });
+    } catch {
+      // Bo qua neu trinh duyet khong ho tro MediaMetadata
+    }
+  }
+
+  /** Cap nhat trang thai dang phat / tam dung cho Media Session */
+  _updateMediaSessionPlaybackState() {
+    if (!this.backgroundPlayback || typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return;
+    }
+    try {
+      navigator.mediaSession.playbackState = this.isPlaying ? "playing" : "paused";
+    } catch {
+      // Bo qua
+    }
+  }
+
+  /** Cap nhat thanh tien trinh phat nhac tren man hinh khoa */
+  _updateMediaSessionPositionState() {
+    if (
+      !this.backgroundPlayback ||
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      typeof navigator.mediaSession.setPositionState !== "function"
+    ) {
+      return;
+    }
+    const song = this.getCurrentSong();
+    const duration =
+      isFinite(this.audio.duration) && this.audio.duration > 0
+        ? this.audio.duration
+        : Number(song?.duration) || 0;
+    if (!duration || duration <= 0) return;
+
+    const position = Math.min(duration, Math.max(0, this.audio.currentTime || 0));
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: this.audio.playbackRate || 1,
+        position,
+      });
+    } catch {
+      // Bo qua neu vi tri khong hop le
+    }
   }
 
   /** Tua nhac theo ty le 0..1 */
@@ -384,6 +623,7 @@ export class MusicPlayer {
     if (!this.audio.duration || !isFinite(this.audio.duration)) return;
     this.audio.currentTime = Math.min(1, Math.max(0, ratio)) * this.audio.duration;
     this._syncTimeUI();
+    this._updateMediaSessionPositionState();
     this._persistState();
   }
 
@@ -693,6 +933,7 @@ export class MusicPlayer {
       : ICONS.music;
     this.elTitle.textContent = song.title;
     this.elArtist.textContent = song.artist;
+    this._updateMediaSessionMetadata();
     this._syncTimeUI();
   }
 

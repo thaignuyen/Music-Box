@@ -16,8 +16,9 @@ import { renderGreetingSettings } from "./components/GreetingSettings.js";
 import { openLoginModal } from "./components/LoginForm.js";
 import { renderMemberApproval } from "./components/MemberApproval.js";
 import { openMemberUploadModal } from "./components/MemberUploadModal.js";
-import { MusicPlayer } from "./components/MusicPlayer.js?v=4";
+import { MusicPlayer } from "./components/MusicPlayer.js?v=5";
 import { renderMusicManager } from "./components/MusicUpload.js?v=2";
+import { renderBackgroundPlaybackSetting } from "./components/PlaybackSettings.js";
 import { renderSongApproval } from "./components/SongApproval.js";
 import { createSongRow } from "./components/SongRow.js";
 import { showStartupSplash } from "./components/SplashScreen.js";
@@ -91,13 +92,51 @@ const isApprovedMember = () =>
 // 1. HEADER: NUT DANG NHAP / PROFILE USER & ADMIN / TAI NHAC
 // ==========================================================
 
+function openSettingsModal() {
+  const backdrop = document.getElementById("modalBackdrop");
+  const card = document.getElementById("modalCard");
+  if (!backdrop || !card) return;
+
+  card.classList.remove("modal-card-wide");
+  card.innerHTML = `
+    <div class="modal-header">
+      <h3 class="modal-title">Cài đặt</h3>
+      <button type="button" class="icon-btn" id="closeSettingsModalBtn" aria-label="Đóng cài đặt">&times;</button>
+    </div>
+    <div id="userPlaybackSettingsMount"></div>
+  `;
+
+  renderBackgroundPlaybackSetting(card.querySelector("#userPlaybackSettingsMount"), {
+    enabled: player.getBackgroundPlayback(),
+    onToggle: (enabled) => {
+      player.setBackgroundPlayback(enabled);
+      const adminPlaybackMount = document.getElementById("playbackSettingsMount");
+      if (adminPlaybackMount) {
+        renderBackgroundPlaybackSetting(adminPlaybackMount, {
+          enabled,
+          onToggle: (next) => player.setBackgroundPlayback(next),
+        });
+      }
+    },
+  });
+
+  card.querySelector("#closeSettingsModalBtn").addEventListener("click", () => {
+    backdrop.classList.add("hidden");
+  });
+  backdrop.classList.remove("hidden");
+}
+
 function renderAuthHeader() {
   const area = document.getElementById("authHeaderArea");
   area.innerHTML = "";
 
-  // Neu chua dang nhap -> hien nut "Dang nhap" kem dropdown 2 lua chon (User / Admin)
+  // Neu chua dang nhap -> hien nut "Cai dat" + nut "Dang nhap" kem dropdown 2 lua chon (User / Admin)
   if (!state.user) {
     area.innerHTML = `
+      <button type="button" class="btn" id="openSettingsBtn" title="Cài đặt" aria-label="Cài đặt">
+        ${ICONS.settings}
+        <span>Cài đặt</span>
+      </button>
       <button type="button" class="btn" id="loginMenuBtn">
         ${ICONS.user}
         <span>Đăng nhập</span>
@@ -108,6 +147,7 @@ function renderAuthHeader() {
       </div>
     `;
 
+    area.querySelector("#openSettingsBtn").addEventListener("click", openSettingsModal);
     const menu = area.querySelector("#loginDropdown");
     area.querySelector("#loginMenuBtn").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -124,8 +164,12 @@ function renderAuthHeader() {
     return;
   }
 
-  // Neu da dang nhap -> hien nut Admin Panel (Admin) hoac nut Tai nhac len (Thanh vien da duyet)
+  // Neu da dang nhap -> hien nut Cai dat + Admin Panel (Admin) hoac Tai nhac len (Thanh vien da duyet)
   area.innerHTML = `
+    <button type="button" class="btn" id="openSettingsBtn" title="Cài đặt" aria-label="Cài đặt">
+      ${ICONS.settings}
+      <span>Cài đặt</span>
+    </button>
     ${
       isAdmin()
         ? `<button type="button" class="btn" id="toggleAdminBtn">${ICONS.shield}<span>Admin Panel</span></button>`
@@ -146,6 +190,8 @@ function renderAuthHeader() {
       <button type="button" class="dropdown-item danger" id="logoutBtn">Đăng xuất</button>
     </div>
   `;
+
+  area.querySelector("#openSettingsBtn").addEventListener("click", openSettingsModal);
 
   const toggleBtn = area.querySelector("#toggleAdminBtn");
   if (toggleBtn) {
@@ -886,6 +932,7 @@ async function renderAdminPanelContent() {
       greetingManager.setConfig(state.greetingConfig);
 
       contentMount.innerHTML = `
+        <div id="playbackSettingsMount"></div>
         <div id="greetingSettingsMount"></div>
         <div class="admin-section-block">
           <div class="admin-block-title">Cấu hình hệ thống hiện tại</div>
@@ -911,6 +958,13 @@ async function renderAdminPanelContent() {
           </div>
         </div>
       `;
+
+      renderBackgroundPlaybackSetting(contentMount.querySelector("#playbackSettingsMount"), {
+        enabled: player.getBackgroundPlayback(),
+        onToggle: (enabled) => {
+          player.setBackgroundPlayback(enabled);
+        },
+      });
 
       renderGreetingSettings(contentMount.querySelector("#greetingSettingsMount"), {
         greeting: state.greetingConfig,
