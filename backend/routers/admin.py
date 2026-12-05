@@ -157,6 +157,62 @@ def get_admin_stats(_admin: dict = Depends(require_admin)) -> dict:
     used_percent = round((used_bytes / limit_bytes) * 100, 2) if limit_bytes > 0 else 0.0
 
     now_utc = utc_now_iso()
+    month_key = now_utc[:7]
+    free_tier_bytes = 10 * 1024 * 1024 * 1024
+    used_pct_free = round((used_bytes / free_tier_bytes) * 100, 2)
+    storage_peak_pct = max(used_percent, used_pct_free)
+
+    # Dat lenh canh bao bat buoc trong ca thang neu cham >= 90% dieu kien tinh tien
+    if storage_peak_pct >= 90.0:
+        used_gb = round(used_bytes / (1024 * 1024 * 1024), 2)
+        cap_gb = round(limit_bytes / (1024 * 1024 * 1024), 1)
+        alert_msg = (
+            f"CẢNH BÁO THÁNG {month_key}: Dung lượng R2 Object Storage đã chạm {storage_peak_pct}% "
+            f"({used_gb} GB / trần {cap_gb} GB — Free Tier 10 GB). Vui lòng dọn bớt file để tránh phát sinh phí!"
+        )
+        db.execute(
+            """
+            INSERT INTO monthly_quota_alerts (
+                month_key, metric_key, threshold_percent, peak_percent,
+                peak_value, limit_value, message, triggered_at, updated_at
+            ) VALUES (:m, 'r2_storage', 90, :pct, :val, :lim, :msg, :now, :now)
+            ON CONFLICT(month_key, metric_key) DO UPDATE SET
+                peak_percent = MAX(monthly_quota_alerts.peak_percent, excluded.peak_percent),
+                peak_value = MAX(monthly_quota_alerts.peak_value, excluded.peak_value),
+                limit_value = excluded.limit_value,
+                message = CASE
+                    WHEN excluded.peak_percent >= monthly_quota_alerts.peak_percent THEN excluded.message
+                    ELSE monthly_quota_alerts.message
+                END,
+                updated_at = excluded.updated_at
+            """,
+            {
+                "m": month_key,
+                "pct": storage_peak_pct,
+                "val": used_bytes,
+                "lim": limit_bytes,
+                "msg": alert_msg,
+                "now": now_utc,
+            },
+        )
+
+    monthly_alerts = db.fetch_all(
+        """
+        SELECT month_key, metric_key, threshold_percent, peak_percent,
+               peak_value, limit_value, message, triggered_at, updated_at
+        FROM monthly_quota_alerts
+        WHERE month_key = :m
+        ORDER BY triggered_at ASC
+        """,
+        {"m": month_key},
+    )
+    monthly_alert_active = len(monthly_alerts) > 0
+    guard_status = (
+        "blocked"
+        if used_bytes >= limit_bytes
+        else ("warning" if monthly_alert_active else "safe")
+    )
+
     return {
         "albums": {
             "total": int(albums_stat.get("total") or 0),
@@ -185,17 +241,21 @@ def get_admin_stats(_admin: dict = Depends(require_admin)) -> dict:
             "max_image_mb": settings.max_image_size_bytes // (1024 * 1024),
         },
         "cloudflare_usage": {
-            "month": now_utc[:7],
+            "month": month_key,
             "day": now_utc[:10],
             "zero_cost_guard_enabled": True,
-            "guard_status": "blocked" if used_bytes >= limit_bytes else ("warning" if used_percent >= 75 else "safe"),
+            "warning_threshold_percent": 90,
+            "monthly_alert_active": monthly_alert_active,
+            "monthly_alerts": monthly_alerts,
+            "guard_status": guard_status,
             "blocked_reasons": ["Dung lượng lưu trữ chạm trần cấu hình"] if used_bytes >= limit_bytes else [],
             "r2_storage": {
                 "used_bytes": used_bytes,
                 "hard_cap_bytes": limit_bytes,
-                "free_tier_bytes": 10 * 1024 * 1024 * 1024,
+                "min_allowed_bytes": 8 * 1024 * 1024 * 1024,
+                "free_tier_bytes": free_tier_bytes,
                 "used_percent_of_cap": used_percent,
-                "used_percent_of_free_tier": round((used_bytes / (10 * 1024 * 1024 * 1024)) * 100, 2),
+                "used_percent_of_free_tier": used_pct_free,
             },
             "r2_class_a_month": {
                 "used": 0,
@@ -218,6 +278,7 @@ def get_admin_stats(_admin: dict = Depends(require_admin)) -> dict:
                 "hard_cap": 95_000,
                 "free_tier": 100_000,
                 "used_percent_of_cap": 0.0,
+                "used_percent_of_free_tier": 0.0,
             },
         },
     }

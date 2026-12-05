@@ -169,6 +169,19 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       parts_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS monthly_quota_alerts (
+      month_key TEXT NOT NULL,
+      metric_key TEXT NOT NULL,
+      threshold_percent INTEGER NOT NULL DEFAULT 90,
+      peak_percent REAL NOT NULL,
+      peak_value INTEGER NOT NULL,
+      limit_value INTEGER NOT NULL,
+      message TEXT NOT NULL,
+      triggered_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (month_key, metric_key)
+    )`),
+    db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_admin ON users(role) WHERE role = 'admin'`),
   ]);
   schemaInitialized = true;
 }

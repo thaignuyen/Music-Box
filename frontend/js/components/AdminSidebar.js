@@ -16,7 +16,7 @@ const ADMIN_TABS = [
   { id: "albums", label: "Quản lý Album" },
   { id: "members", label: "Duyệt thành viên", badgeKey: "pendingMembers" },
   { id: "song_approvals", label: "Duyệt nhạc upload", badgeKey: "pendingSongs" },
-  { id: "stats", label: "Thống kê" },
+  { id: "stats", label: "Thống kê", badgeKey: "quotaAlerts" },
   { id: "settings", label: "Cài đặt" },
 ];
 

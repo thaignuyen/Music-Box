@@ -26,6 +26,43 @@ export function jsonResponse(
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+export function jsonResponseWithCookies(
+  body: unknown,
+  status = 200,
+  cookies: string[] = [],
+  extraHeaders?: Record<string, string>,
+): Response {
+  const headers = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  for (const cookie of cookies) {
+    headers.append("Set-Cookie", cookie);
+  }
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+export async function readOptionalJsonBody<T extends Record<string, unknown>>(
+  request: Request,
+): Promise<Partial<T>> {
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return {};
+  }
+  const rawText = await request.text();
+  if (!rawText.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    return parsed as Partial<T>;
+  } catch {
+    return {};
+  }
+}
+
 export function utcNowIso(): string {
   return new Date().toISOString();
 }

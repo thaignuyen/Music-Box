@@ -28,6 +28,13 @@ def create_admin_account(username: str, email: str, password: str) -> dict:
     if len(password) < 8:
         raise ValueError("Mat khau Admin phai tu 8 ky tu tro len")
 
+    # Rang buoc nghiem ngat: chi cho phep duy nhat 1 tai khoan Admin
+    existing_admin = db.fetch_one("SELECT id, username FROM users WHERE role = 'admin'")
+    if existing_admin:
+        raise ValueError(
+            f"He thong chi cho phep duy nhat 1 tai khoan Admin (hien da ton tai: {existing_admin['username']})"
+        )
+
     # Kiem tra ton tai truoc khi chen
     existing = db.fetch_one(
         "SELECT id FROM users WHERE LOWER(username) = LOWER(:u) OR LOWER(email) = LOWER(:e)",

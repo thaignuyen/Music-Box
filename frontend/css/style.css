@@ -1128,6 +1128,48 @@ button {
   margin-bottom: 12px;
 }
 
+.quota-monthly-alert {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.quota-monthly-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  color: #fbbf24;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.quota-monthly-alert-item {
+  line-height: 1.45;
+  margin-top: 3px;
+}
+
+.quota-bar-marked {
+  position: relative;
+  overflow: visible;
+}
+
+.quota-threshold-mark {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: rgba(251, 191, 36, 0.85);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
 .quota-list {
   display: flex;
   flex-direction: column;

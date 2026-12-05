@@ -19,7 +19,7 @@ import uuid
 import wave
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import Depends, HTTPException, Query, Request, status
+from fastapi import Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from mutagen import File as MutagenFile
@@ -115,16 +115,76 @@ def create_access_token(user_id: int, username: str, role: str) -> str:
     return jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
 
 
-def create_refresh_token(user_id: int) -> tuple[str, str, str]:
+ACCESS_COOKIE_NAME = "lpm_access"
+REFRESH_COOKIE_NAME = "lpm_refresh"
+REMEMBER_DEVICE_DAYS = 90
+SESSION_ONLY_REFRESH_DAYS = 1
+
+
+def _is_secure_request(request: Request) -> bool:
+    """Chi dat co Secure cho cookie khi truy cap qua HTTPS (ho tro ca localhost HTTP)."""
+    fwd = request.headers.get("x-forwarded-proto", "")
+    if fwd:
+        return fwd.split(",")[0].strip().lower() == "https"
+    return request.url.scheme == "https"
+
+
+def set_auth_cookies(
+    response: Response,
+    request: Request,
+    access_token: str,
+    refresh_token: str,
+    remember_device: bool = True,
+) -> None:
+    """Gan cap cookie HttpOnly SameSite=Lax de nho thiet bi & tu dong dang nhap."""
+    secure = _is_secure_request(request)
+    access_max_age = settings.jwt_access_expire_minutes * 60 if remember_device else None
+    refresh_days = max(settings.jwt_refresh_expire_days, REMEMBER_DEVICE_DAYS)
+    refresh_max_age = refresh_days * 86_400 if remember_device else None
+
+    response.set_cookie(
+        key=ACCESS_COOKIE_NAME,
+        value=access_token,
+        max_age=access_max_age,
+        path="/",
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+    )
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        max_age=refresh_max_age,
+        path="/api/auth",
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+    )
+
+
+def clear_auth_cookies(response: Response, request: Request) -> None:
+    """Xoa sach cookie dang nhap tren trinh duyet khi dang xuat."""
+    secure = _is_secure_request(request)
+    response.delete_cookie(key=ACCESS_COOKIE_NAME, path="/", httponly=True, secure=secure, samesite="lax")
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/auth", httponly=True, secure=secure, samesite="lax")
+
+
+def create_refresh_token(user_id: int, remember_device: bool = True) -> tuple[str, str, str]:
     """
-    Tao JWT Refresh Token dai han kem ma ngau nhien jti.
+    Tao JWT Refresh Token dai han kem ma ngau nhien jti va co ghi nho thiet bi.
     Tra ve (raw_token, token_hash_de_luu_db, expires_at_iso).
     """
     now = datetime.now(timezone.utc)
-    exp_dt = now + timedelta(days=settings.jwt_refresh_expire_days)
+    expire_days = (
+        max(settings.jwt_refresh_expire_days, REMEMBER_DEVICE_DAYS)
+        if remember_device
+        else SESSION_ONLY_REFRESH_DAYS
+    )
+    exp_dt = now + timedelta(days=expire_days)
     payload = {
         "sub": str(user_id),
         "jti": uuid.uuid4().hex,
+        "rem": bool(remember_device),
         "type": "refresh",
         "iat": int(now.timestamp()),
         "exp": int(exp_dt.timestamp()),
@@ -170,12 +230,14 @@ def _load_user_from_token(token: str) -> dict:
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> dict:
-    """Bat buoc nguoi dung phai dang nhap hop le (User da duyet hoac Admin)."""
-    if not credentials or not credentials.credentials:
+    """Bat buoc nguoi dung phai dang nhap hop le (tu header Bearer hoac HttpOnly cookie)."""
+    raw = credentials.credentials if credentials and credentials.credentials else request.cookies.get(ACCESS_COOKIE_NAME)
+    if not raw:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Vui long dang nhap")
-    return _load_user_from_token(credentials.credentials)
+    return _load_user_from_token(raw)
 
 
 def require_approved_user(user: dict = Depends(get_current_user)) -> dict:
@@ -189,14 +251,19 @@ def require_approved_user(user: dict = Depends(get_current_user)) -> dict:
 
 
 def get_optional_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     token: str | None = Query(default=None),
 ) -> dict | None:
     """
-    Lay thong tin nguoi dung neu co token (tu header Bearer hoac ?token= cho the <audio>/<img>).
+    Lay thong tin nguoi dung neu co token (tu header Bearer, HttpOnly cookie hoac ?token= cho the <audio>/<img>).
     Tra ve None neu la khach chua dang nhap.
     """
-    raw = credentials.credentials if credentials and credentials.credentials else token
+    raw = (
+        (credentials.credentials if credentials and credentials.credentials else None)
+        or token
+        or request.cookies.get(ACCESS_COOKIE_NAME)
+    )
     if not raw:
         return None
     try:

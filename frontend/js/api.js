@@ -1,18 +1,28 @@
 /**
- * Client ket noi REST API cua FastAPI Backend:
- * - Tu dong gan JWT Bearer Access Token vao header.
- * - Tu dong goi /api/auth/refresh khi Access Token het han (401).
- * - Ho tro upload file kem thanh tien trinh % (XMLHttpRequest).
+ * Client ket noi REST API (Cloudflare Workers & FastAPI Backend):
+ * - Su dung HttpOnly Secure SameSite=Lax browser cookies (credentials: "include") de bao mat & ghi nho thiet bi.
+ * - Tu dong lam moi phien qua /api/auth/refresh khi Access Cookie het han (401).
+ * - Khong luu Refresh Token nhay cam trong localStorage (chong XSS).
+ * - Ho tro upload file kem thanh tien trinh % (XMLHttpRequest) va R2 Multipart cho file > 80MB.
  */
 
-const ACCESS_KEY = "lpm_access_token";
-const REFRESH_KEY = "lpm_refresh_token";
+const LEGACY_ACCESS_KEY = "lpm_access_token";
+const LEGACY_REFRESH_KEY = "lpm_refresh_token";
 const USER_KEY = "lpm_user";
 
-/** Doc/ghi phien dang nhap trong localStorage */
+// Giu Access Token ngan han trong RAM neu can (khong ghi refresh_token ra localStorage)
+let memoryAccessToken = "";
+
+/** Doc/ghi thong tin hien thi phien dang nhap (token chinh nam trong HttpOnly cookie cua trinh duyet) */
 export const authStorage = {
-  getAccessToken: () => localStorage.getItem(ACCESS_KEY) || "",
-  getRefreshToken: () => localStorage.getItem(REFRESH_KEY) || "",
+  getAccessToken: () => memoryAccessToken,
+  getRefreshToken: () => "",
+  consumeLegacyRefreshToken: () => {
+    const legacy = localStorage.getItem(LEGACY_REFRESH_KEY) || "";
+    localStorage.removeItem(LEGACY_ACCESS_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_KEY);
+    return legacy;
+  },
   getUser: () => {
     try {
       return JSON.parse(localStorage.getItem(USER_KEY) || "null");
@@ -20,36 +30,37 @@ export const authStorage = {
       return null;
     }
   },
-  saveSession({ access_token, refresh_token, user }) {
-    if (access_token) localStorage.setItem(ACCESS_KEY, access_token);
-    if (refresh_token) localStorage.setItem(REFRESH_KEY, refresh_token);
+  saveSession({ access_token, user }) {
+    // Don sach token legacy khoi localStorage de chong ro ri qua XSS
+    localStorage.removeItem(LEGACY_ACCESS_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_KEY);
+    if (access_token) memoryAccessToken = access_token;
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
   },
   clear() {
-    localStorage.removeItem(ACCESS_KEY);
-    localStorage.removeItem(REFRESH_KEY);
+    memoryAccessToken = "";
+    localStorage.removeItem(LEGACY_ACCESS_KEY);
+    localStorage.removeItem(LEGACY_REFRESH_KEY);
     localStorage.removeItem(USER_KEY);
   },
 };
 
-/** Gan token vao URL stream/cover de the <audio> va <img> tai duoc file private khi la Admin */
+/**
+ * Tra ve URL media an toan. Trinh duyet tu dong gui HttpOnly cookie lpm_access
+ * cho moi the <audio> va <img> cung origin ma khong can lo token tren URL.
+ */
 export function withMediaAuth(url) {
-  if (!url) return "";
-  const token = authStorage.getAccessToken();
-  if (!token) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}token=${encodeURIComponent(token)}`;
+  return url || "";
 }
 
-/** Tu dong lam moi Access Token bang Refresh Token */
-async function tryRefreshToken() {
-  const refreshToken = authStorage.getRefreshToken();
-  if (!refreshToken) return false;
-
+/** Tu dong lam moi Access Cookie & xoay vong Refresh Cookie bang HttpOnly cookie */
+export async function tryRefreshToken(legacyRefreshToken = "") {
+  const bodyPayload = legacyRefreshToken ? { refresh_token: legacyRefreshToken } : {};
   const res = await fetch("/api/auth/refresh", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
+    body: JSON.stringify(bodyPayload),
   });
 
   if (!res.ok) {
@@ -62,7 +73,7 @@ async function tryRefreshToken() {
   return true;
 }
 
-/** Ham goi API chung (JSON) co tu dong refresh token neu het han */
+/** Ham goi API chung (JSON) kem credentials: "include" va tu dong refresh cookie neu 401 */
 export async function apiRequest(path, options = {}, retry = true) {
   const headers = { ...(options.headers || {}) };
   const token = authStorage.getAccessToken();
@@ -71,11 +82,15 @@ export async function apiRequest(path, options = {}, retry = true) {
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    ...options,
+    credentials: "include",
+    headers,
+  });
 
-  // Neu gap 401 va con refresh token -> thu lam moi 1 lan roi goi lai (ke ca /api/auth/me)
+  // Neu gap 401 -> thu lam moi 1 lan qua HttpOnly Refresh Cookie roi goi lai
   const canAutoRefresh = path === "/api/auth/me" || !path.startsWith("/api/auth/");
-  if (res.status === 401 && retry && authStorage.getRefreshToken() && canAutoRefresh) {
+  if (res.status === 401 && retry && canAutoRefresh) {
     const refreshed = await tryRefreshToken();
     if (refreshed) return apiRequest(path, options, false);
   }
@@ -87,11 +102,12 @@ export async function apiRequest(path, options = {}, retry = true) {
   return data;
 }
 
-/** Upload multipart FormData kem callback onProgress(0..100) */
+/** Upload multipart FormData kem callback onProgress(0..100) va gui HttpOnly cookie */
 export function apiUpload(path, formData, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", path);
+    xhr.withCredentials = true;
 
     const token = authStorage.getAccessToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -173,6 +189,7 @@ async function uploadSongMultipart(formData, onProgress) {
           "POST",
           `/api/songs/upload/part?upload_id=${encodeURIComponent(uploadId)}&part_number=${partNumber}`,
         );
+        xhr.withCredentials = true;
         const token = authStorage.getAccessToken();
         if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
         xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -222,11 +239,15 @@ async function uploadSongMultipart(formData, onProgress) {
 export const api = {
   // Auth
   authStatus: () => apiRequest("/api/auth/status"),
+  session: () => apiRequest("/api/auth/session"),
   setupAdmin: (payload) => apiRequest("/api/auth/setup-admin", { method: "POST", body: JSON.stringify(payload) }),
   register: (payload) => apiRequest("/api/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   login: (payload) => apiRequest("/api/auth/login", { method: "POST", body: JSON.stringify(payload) }),
-  logout: (refreshToken) =>
-    apiRequest("/api/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) }),
+  logout: (refreshToken = "") =>
+    apiRequest("/api/auth/logout", {
+      method: "POST",
+      body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+    }),
   me: () => apiRequest("/api/auth/me"),
 
   // Albums

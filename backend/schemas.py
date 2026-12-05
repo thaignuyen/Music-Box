@@ -21,18 +21,20 @@ class LoginRequest(BaseModel):
     identifier: str = Field(min_length=1, max_length=150)
     password: str = Field(min_length=1, max_length=128)
     expected_role: str | None = Field(default=None)
+    remember_device: bool = Field(default=True)
 
 
 class RefreshRequest(BaseModel):
-    """Du lieu lam moi Access Token bang Refresh Token."""
-    refresh_token: str = Field(min_length=10)
+    """Du lieu lam moi Access Token bang Refresh Token (ho tro ca HttpOnly cookie)."""
+    refresh_token: str | None = Field(default=None, min_length=10)
 
 
 class SetupAdminRequest(BaseModel):
-    """Tao tai khoan Admin dau tien (chi hoat dong khi DB chua co Admin nao)."""
+    """Tao tai khoan Admin duy nhat (chi hoat dong khi DB chua co Admin nao)."""
     username: str = Field(min_length=3, max_length=50)
     email: str = Field(min_length=5, max_length=150)
     password: str = Field(min_length=8, max_length=128)
+    remember_device: bool = Field(default=True)
 
 
 # --- Album Schemas ---

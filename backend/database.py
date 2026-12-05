@@ -96,6 +96,32 @@ class Database:
                 conn.execute(
                     text("CREATE INDEX IF NOT EXISTS idx_users_approval ON users (approval_status)")
                 )
+                # Rang buoc cung o tang DB: CHI CHO PHEP DUY NHAT 1 TAI KHOAN ADMIN
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_admin "
+                        "ON users (role) WHERE role = 'admin'"
+                    )
+                )
+
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS monthly_quota_alerts (
+                        month_key TEXT NOT NULL,
+                        metric_key TEXT NOT NULL,
+                        threshold_percent INTEGER NOT NULL DEFAULT 90,
+                        peak_percent REAL NOT NULL,
+                        peak_value INTEGER NOT NULL,
+                        limit_value INTEGER NOT NULL,
+                        message TEXT NOT NULL,
+                        triggered_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (month_key, metric_key)
+                    )
+                    """
+                )
+            )
 
             if insp.has_table("songs"):
                 song_cols = {c["name"] for c in insp.get_columns("songs")}

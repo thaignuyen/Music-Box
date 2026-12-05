@@ -153,6 +153,7 @@ def _bootstrap_admin_and_user(client: TestClient) -> tuple[str, str]:
     )
     assert r_login.status_code == 200
     user_token = r_login.json()["access_token"]
+    client.cookies.clear()
     return admin_token, user_token
 
 
@@ -1373,6 +1374,136 @@ def test_song_png_cover_upload_priority_privacy_and_cleanup(test_env):
 
     assert client.delete(f"/api/songs/{priv_song['id']}", headers=admin_h).status_code == 200
     assert test_storage.get_size(priv_cover_key) is None
+
+
+# ==========================================================
+# 8. TEST 3 DIEU KIEN DU AN: 1 ADMIN DUY NHAT, HTTPONLY COOKIE & CANH BAO 90% THANG
+# ==========================================================
+
+def test_single_admin_enforced_at_api_cli_and_db_level(test_env):
+    """Dam bao chi co duy nhat 1 tai khoan Admin (chan o API, CLI va SQLite UNIQUE INDEX)."""
+    from sqlalchemy.exc import IntegrityError
+    from backend import create_admin as create_admin_mod
+
+    client, _, test_db, _ = test_env
+
+    # Tao Admin duy nhat thanh cong
+    r1 = client.post(
+        "/api/auth/setup-admin",
+        json={"username": "only_admin", "email": "only@local.dev", "password": "AdminPassword123!"},
+    )
+    assert r1.status_code == 201
+    assert client.get("/api/auth/status").json()["max_admins"] == 1
+
+    # Lan 2 qua API -> 403
+    r2 = client.post(
+        "/api/auth/setup-admin",
+        json={"username": "second_admin", "email": "second@local.dev", "password": "AdminPassword123!"},
+    )
+    assert r2.status_code == 403
+
+    # Qua CLI create_admin_account -> bi chan bang ValueError
+    old_cli_db = create_admin_mod.db
+    create_admin_mod.db = test_db
+    try:
+        with pytest.raises(ValueError, match="duy nhat 1"):
+            create_admin_mod.create_admin_account("cli_admin", "cli@local.dev", "AdminPassword123!")
+    finally:
+        create_admin_mod.db = old_cli_db
+
+    # Chen truc tiep SQL role='admin' -> bi chan ngay o tang DB boi idx_users_single_admin
+    with pytest.raises(IntegrityError):
+        test_db.execute(
+            """
+            INSERT INTO users (username, email, password_hash, role, approval_status, created_at)
+            VALUES ('sql_admin', 'sql@local.dev', '$argon2id$fake', 'admin', 'approved', '2026-12-05T00:00:00Z')
+            """
+        )
+
+
+def test_httponly_cookie_remember_device_and_silent_auto_login(test_env):
+    """Kiem tra luu HttpOnly Cookie, nho thiet bi 90 ngay, tu dong refresh va dang xuat xoa cookie."""
+    client, _, test_db, _ = test_env
+
+    r_setup = client.post(
+        "/api/auth/setup-admin",
+        json={
+            "username": "cookie_admin",
+            "email": "cookie@local.dev",
+            "password": "AdminPassword123!",
+            "remember_device": True,
+        },
+    )
+    assert r_setup.status_code == 201
+
+    # Kiem tra mat khau trong DB duoc hash bang Argon2id (tuyet doi khong plaintext)
+    row = test_db.fetch_one("SELECT password_hash FROM users WHERE username = 'cookie_admin'")
+    assert row["password_hash"].startswith("$argon2id$")
+    assert "AdminPassword123!" not in row["password_hash"]
+
+    # Kiem tra Set-Cookie co du HttpOnly, SameSite=lax va Max-Age 90 ngay
+    set_cookies = r_setup.headers.get_list("set-cookie")
+    assert any("lpm_access=" in c and "HttpOnly" in c for c in set_cookies)
+    assert any("lpm_refresh=" in c and "HttpOnly" in c and "Max-Age=7776000" in c for c in set_cookies)
+
+    # Khong can Authorization header: /api/auth/me va /api/auth/session xac thuc bang cookie
+    assert client.get("/api/auth/me").json()["user"]["username"] == "cookie_admin"
+    sess_ok = client.get("/api/auth/session").json()
+    assert sess_ok["authenticated"] is True
+    assert sess_ok["user"]["username"] == "cookie_admin"
+
+    # Gia lap Access Cookie het han (xoa lpm_access, giu nguyen lpm_refresh) -> tu dong xoay vong & dang nhap lai
+    client.cookies.delete("lpm_access", path="/")
+    sess_auto = client.get("/api/auth/session")
+    assert sess_auto.status_code == 200
+    assert sess_auto.json()["authenticated"] is True
+    assert sess_auto.json()["refreshed"] is True
+    assert client.get("/api/auth/me").status_code == 200
+
+    # Dang xuat -> thu hoi DB token va xoa cookie, /api/auth/session tro ve authenticated=False
+    out = client.post("/api/auth/logout", json={})
+    assert out.status_code == 200
+    assert client.get("/api/auth/session").json()["authenticated"] is False
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_monthly_90_percent_billing_alert_persists_for_whole_month(test_env):
+    """Kiem tra dat lenh canh bao bat buoc trong ca thang khi dung luong cham >= 90%."""
+    client, _, test_db, _ = test_env
+    admin_token, _ = _bootstrap_admin_and_user(client)
+    client.cookies.clear()
+    admin_h = {"Authorization": f"Bearer {admin_token}"}
+
+    # Dat tran nho (100 KB) trong test de mo phong cham 90% dung luong
+    settings.max_storage_bytes = 100_000
+    wav_95kb = make_valid_wav(duration_sec=1)
+    wav_95kb = wav_95kb + b"\x00" * (95_000 - len(wav_95kb))
+
+    up = client.post(
+        "/api/songs/upload",
+        data={"title": "Big Track", "artist": "Tester", "is_public": "true"},
+        files={"file": ("big.wav", wav_95kb, "audio/wav")},
+        headers=admin_h,
+    )
+    assert up.status_code == 201
+    song_id = up.json()["song"]["id"]
+
+    # Kiem tra /api/admin/stats dat lenh canh bao thang (>= 90%)
+    stats_warn = client.get("/api/admin/stats", headers=admin_h).json()
+    cf = stats_warn["cloudflare_usage"]
+    assert cf["warning_threshold_percent"] == 90
+    assert cf["monthly_alert_active"] is True
+    assert cf["guard_status"] == "warning"
+    assert len(cf["monthly_alerts"]) == 1
+    assert cf["monthly_alerts"][0]["metric_key"] == "r2_storage"
+
+    # Xoa bai hat (dung luong ve 0%), nhung lenh canh bao thang PHAI duoc duy tri het thang do
+    assert client.delete(f"/api/songs/{song_id}", headers=admin_h).status_code == 200
+    stats_after = client.get("/api/admin/stats", headers=admin_h).json()
+    assert stats_after["storage"]["used_bytes"] == 0
+    assert stats_after["cloudflare_usage"]["monthly_alert_active"] is True
+    assert len(stats_after["cloudflare_usage"]["monthly_alerts"]) == 1
+
 
 
 

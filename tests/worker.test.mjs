@@ -6,15 +6,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  BILLING_WARNING_THRESHOLD_PERCENT,
   DEFAULT_CLASS_A_HARD_CAP,
   DEFAULT_CLASS_B_HARD_CAP,
   DEFAULT_DAILY_REQ_HARD_CAP,
   DEFAULT_STORAGE_HARD_CAP_BYTES,
+  MIN_STORAGE_HARD_CAP_BYTES,
   computePercent,
+  evaluateMonthlyBillingAlerts,
   getQuotaLimits,
   willExceedHardCap,
 } from "../worker/src/quota.ts";
 import {
+  ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  buildAuthCookies,
+  buildClearAuthCookies,
   checkAudioMagic,
   checkImageMagic,
   checkVoiceMagic,
@@ -23,6 +30,7 @@ import {
   decodeJwt,
   extractAudioDuration,
   hashPassword,
+  parseCookies,
   validatePngUpload,
   verifyPassword,
 } from "../worker/src/security.ts";
@@ -168,4 +176,85 @@ test("resolveR2ContentRange handles Cloudflare runtime obj.range with undefined 
     length: 100,
   });
   assert.throws(() => resolveR2ContentRange(1000, { offset: 1000, length: 10, suffix: undefined }, { offset: 1000, length: 10 }));
+});
+
+test("Storage allows at least 8 GB minimum and 90% monthly billing warning triggers for any billing condition", () => {
+  // Even if configured lower (e.g. 4 GB), minimum 8 GB upload allowance is guaranteed
+  const enforcedMin = getQuotaLimits({ MAX_STORAGE_BYTES: String(4 * 1024 * 1024 * 1024) });
+  assert.equal(enforcedMin.storageHardCapBytes, MIN_STORAGE_HARD_CAP_BYTES);
+  assert.equal(BILLING_WARNING_THRESHOLD_PERCENT, 90);
+
+  const limits = getQuotaLimits({});
+  // Below 90% across all conditions -> 0 alerts
+  const safe = evaluateMonthlyBillingAlerts(
+    {
+      storageBytes: Math.floor(limits.storageHardCapBytes * 0.89),
+      classAMonth: 899_999,
+      classBMonth: 8_999_999,
+      workerDaily: 89_999,
+    },
+    limits,
+    "2026-12",
+  );
+  assert.equal(safe.length, 0);
+
+  // Storage reaches >= 90% of 8 GB cap (7.2 GB) -> latches monthly alert for 2026-12
+  const storageAlert = evaluateMonthlyBillingAlerts(
+    {
+      storageBytes: Math.ceil(limits.storageHardCapBytes * 0.9),
+      classAMonth: 0,
+      classBMonth: 0,
+      workerDaily: 0,
+    },
+    limits,
+    "2026-12",
+  );
+  assert.equal(storageAlert.length, 1);
+  assert.equal(storageAlert[0].metric_key, "r2_storage");
+  assert.ok(storageAlert[0].message.includes("2026-12"));
+
+  // Any R2 Class A / Class B / Workers daily hitting 90% of Free Tier -> latches alert for that month
+  const allBilling = evaluateMonthlyBillingAlerts(
+    {
+      storageBytes: Math.ceil(limits.storageFreeTierBytes * 0.9),
+      classAMonth: 900_000,
+      classBMonth: 9_000_000,
+      workerDaily: 90_000,
+    },
+    limits,
+    "2026-12",
+  );
+  assert.deepEqual(
+    allBilling.map((a) => a.metric_key),
+    ["r2_storage", "r2_class_a", "r2_class_b", "worker_daily_req"],
+  );
+});
+
+test("HttpOnly Remember-Device cookies set 90-day Max-Age, Secure on HTTPS, and clear cleanly on logout", () => {
+  const httpsReq = new Request("https://mob.thainguyen2006-06.workers.dev/api/auth/login");
+  const rememberCookies = buildAuthCookies(httpsReq, "acc.tok.val", "ref.tok.val", TEST_ENV, true);
+  assert.equal(rememberCookies.length, 2);
+  assert.ok(rememberCookies[0].startsWith(`${ACCESS_COOKIE_NAME}=acc.tok.val;`));
+  assert.ok(rememberCookies[0].includes("HttpOnly"));
+  assert.ok(rememberCookies[0].includes("SameSite=Lax"));
+  assert.ok(rememberCookies[0].includes("Secure"));
+  assert.ok(rememberCookies[0].includes("Max-Age=1800"));
+
+  assert.ok(rememberCookies[1].startsWith(`${REFRESH_COOKIE_NAME}=ref.tok.val;`));
+  assert.ok(rememberCookies[1].includes("Path=/api/auth"));
+  assert.ok(rememberCookies[1].includes("HttpOnly"));
+  assert.ok(rememberCookies[1].includes("Max-Age=7776000")); // 90 days
+
+  // Session-only (rememberDevice = false) omits Max-Age
+  const sessionCookies = buildAuthCookies(httpsReq, "acc", "ref", TEST_ENV, false);
+  assert.ok(!sessionCookies[1].includes("Max-Age="));
+
+  // Clear cookies set Max-Age=0
+  const cleared = buildClearAuthCookies(httpsReq);
+  assert.ok(cleared.every((c) => c.includes("Max-Age=0")));
+
+  // Cookie parser roundtrip
+  const parsed = parseCookies(`${ACCESS_COOKIE_NAME}=abc%2E123; ${REFRESH_COOKIE_NAME}=xyz`);
+  assert.equal(parsed[ACCESS_COOKIE_NAME], "abc.123");
+  assert.equal(parsed[REFRESH_COOKIE_NAME], "xyz");
 });

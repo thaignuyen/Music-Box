@@ -6,7 +6,7 @@
  *   AdminSidebar, AlbumForm, MusicUpload, MemberApproval, SongApproval, MemberUploadModal.
  */
 
-import { api, authStorage, withMediaAuth } from "./api.js";
+import { api, authStorage, tryRefreshToken, withMediaAuth } from "./api.js";
 import { renderAlbumCarousel } from "./components/AlbumCarousel.js";
 import { renderAdminSidebar } from "./components/AdminSidebar.js";
 import { renderAlbumManager } from "./components/AlbumForm.js";
@@ -46,7 +46,9 @@ const state = {
   pendingBadges: {
     pendingMembers: 0,
     pendingSongs: 0,
+    quotaAlerts: 0,
   },
+  monthlyAlertToastShown: false,
   greetingConfig: null,
 };
 
@@ -176,10 +178,7 @@ function renderAuthHeader() {
   });
 
   area.querySelector("#logoutBtn").addEventListener("click", async () => {
-    const rt = authStorage.getRefreshToken();
-    if (rt) {
-      await api.logout(rt).catch(() => {});
-    }
+    await api.logout().catch(() => {});
     authStorage.clear();
     state.user = null;
     state.adminOpen = false;
@@ -261,6 +260,7 @@ async function refreshAdminBadges() {
     state.pendingBadges = {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
+      quotaAlerts: Number(stats.cloudflare_usage?.monthly_alerts?.length || 0),
     };
     syncAdminCollapsedBadge();
     const sidebarMount = document.getElementById("adminSidebarMount");
@@ -338,7 +338,15 @@ async function loadAdminData() {
     state.pendingBadges = {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
+      quotaAlerts: Number(stats.cloudflare_usage?.monthly_alerts?.length || 0),
     };
+    if (stats.cloudflare_usage?.monthly_alert_active && !state.monthlyAlertToastShown) {
+      state.monthlyAlertToastShown = true;
+      showToast(
+        `CẢNH BÁO THÁNG ${stats.cloudflare_usage.month}: Có chỉ số R2/Workers chạm >= 90% ngưỡng tính phí! Hãy mở tab Thống kê.`,
+        true
+      );
+    }
     syncAdminCollapsedBadge();
     renderAdminPanelContent();
   } catch (err) {
@@ -600,7 +608,9 @@ function syncAdminCollapsedBadge() {
   const badge = document.getElementById("adminCollapsedBadge");
   if (!badge) return;
   const totalPending =
-    Number(state.pendingBadges.pendingMembers || 0) + Number(state.pendingBadges.pendingSongs || 0);
+    Number(state.pendingBadges.pendingMembers || 0) +
+    Number(state.pendingBadges.pendingSongs || 0) +
+    Number(state.pendingBadges.quotaAlerts || 0);
   if (totalPending > 0) {
     badge.textContent = totalPending > 99 ? "99+" : String(totalPending);
     badge.classList.remove("hidden");
@@ -695,6 +705,7 @@ async function renderAdminPanelContent() {
     state.pendingBadges = {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
+      quotaAlerts: Number(stats.cloudflare_usage?.monthly_alerts?.length || 0),
     };
     syncAdminCollapsedBadge();
     renderAdminSidebar(
@@ -714,23 +725,51 @@ async function renderAdminPanelContent() {
 
       const cfMonitorHtml = cf
         ? (() => {
+            const monthlyAlerts = Array.isArray(cf.monthly_alerts) ? cf.monthly_alerts : [];
+            const hasMonthlyAlert = Boolean(cf.monthly_alert_active || monthlyAlerts.length > 0);
+            const warnThreshold = Number(cf.warning_threshold_percent || 90);
+
             const badgeClass =
               cf.guard_status === "blocked"
                 ? "quota-badge-danger"
-                : cf.guard_status === "warning"
+                : cf.guard_status === "warning" || hasMonthlyAlert
                   ? "quota-badge-warn"
                   : "quota-badge-ok";
             const badgeText =
               cf.guard_status === "blocked"
                 ? "ĐÃ TỰ NGẮT BẢO VỆ 0đ"
-                : cf.guard_status === "warning"
-                  ? "CẢNH BÁO SẮP CHẠM TRẦN"
+                : hasMonthlyAlert || cf.guard_status === "warning"
+                  ? `LỆNH CẢNH BÁO THÁNG ${cf.month || ""} (>= ${warnThreshold}%)`
                   : "AN TOÀN — 0đ";
 
             const storagePct = Math.min(100, Number(cf.r2_storage?.used_percent_of_cap || 0));
-            const readPct = Math.min(100, Number(cf.r2_class_b_month?.used_percent_of_cap || 0));
-            const writePct = Math.min(100, Number(cf.r2_class_a_month?.used_percent_of_cap || 0));
-            const dailyPct = Math.min(100, Number(cf.worker_requests_today?.used_percent_of_cap || 0));
+            const readFreePct = Math.min(100, Number(cf.r2_class_b_month?.used_percent_of_free_tier || 0));
+            const writeFreePct = Math.min(100, Number(cf.r2_class_a_month?.used_percent_of_free_tier || 0));
+            const dailyFreePct = Math.min(
+              100,
+              Number(
+                cf.worker_requests_today?.used_percent_of_free_tier ??
+                  cf.worker_requests_today?.used_percent_of_cap ??
+                  0
+              )
+            );
+
+            const monthlyAlertBannerHtml = hasMonthlyAlert
+              ? `
+                <div class="quota-monthly-alert">
+                  <div class="quota-monthly-alert-head">
+                    <strong>LỆNH CẢNH BÁO BẮT BUỘC THÁNG ${escapeHtml(cf.month || "")} — CHẠM NGƯỠNG ${warnThreshold}% TÍNH PHÍ</strong>
+                    <span>Duy trì cảnh báo suốt tháng ${escapeHtml(cf.month || "")}</span>
+                  </div>
+                  ${monthlyAlerts
+                    .map(
+                      (a) =>
+                        `<div class="quota-monthly-alert-item">&bull; ${escapeHtml(a.message)} <em>(Đỉnh: ${Number(a.peak_percent || 0)}%)</em></div>`
+                    )
+                    .join("")}
+                </div>
+              `
+              : "";
 
             const blockedHtml =
               Array.isArray(cf.blocked_reasons) && cf.blocked_reasons.length
@@ -741,51 +780,56 @@ async function renderAdminPanelContent() {
               <div class="admin-section-block quota-monitor-block">
                 <div class="quota-header">
                   <div>
-                    <div class="admin-block-title" style="margin-bottom:2px;">Giám Sát Hạn Mức Miễn Phí 0đ (Cloudflare R2 &amp; Workers)</div>
-                    <div class="admin-item-sub">Chu kỳ tháng UTC: <strong>${escapeHtml(cf.month || "")}</strong> &middot; Hôm nay: ${escapeHtml(cf.day || "")}</div>
+                    <div class="admin-block-title" style="margin-bottom:2px;">Thống Kê R2 Object Storage &amp; Giám Sát Hạn Mức 0đ</div>
+                    <div class="admin-item-sub">Chu kỳ tháng UTC: <strong>${escapeHtml(cf.month || "")}</strong> &middot; Hôm nay: ${escapeHtml(cf.day || "")} &middot; Cảnh báo bắt buộc: <strong>&ge; ${warnThreshold}%</strong></div>
                   </div>
                   <span class="quota-badge ${badgeClass}">${badgeText}</span>
                 </div>
+                ${monthlyAlertBannerHtml}
                 ${blockedHtml}
 
                 <div class="quota-list">
                   <div class="quota-row">
                     <div class="quota-row-head">
-                      <span>Dung lượng R2 (trần cứng 8 GB / 10 GB Free)</span>
-                      <strong>${formatBytes(cf.r2_storage.used_bytes)} / ${formatBytes(cf.r2_storage.hard_cap_bytes)} (${cf.r2_storage.used_percent_of_cap}%)</strong>
+                      <span>Dung lượng R2 Object Storage (tải tối thiểu 8 GB / Free Tier 10 GB)</span>
+                      <strong>${formatBytes(cf.r2_storage.used_bytes)} / ${formatBytes(cf.r2_storage.hard_cap_bytes)} (${cf.r2_storage.used_percent_of_cap}% trần &middot; ${cf.r2_storage.used_percent_of_free_tier}% Free)</strong>
                     </div>
-                    <div class="upload-progress-bar">
+                    <div class="upload-progress-bar quota-bar-marked">
                       <div class="upload-progress-fill ${barColorClass(storagePct)}" style="width:${storagePct}%;"></div>
+                      <span class="quota-threshold-mark" style="left:${warnThreshold}%;" title="Ngưỡng đặt lệnh cảnh báo tháng (${warnThreshold}%)"></span>
                     </div>
                   </div>
 
                   <div class="quota-row">
                     <div class="quota-row-head">
                       <span>Lượt đọc tháng này — R2 Class B (Free: ${fmtNum(cf.r2_class_b_month.free_tier)} req)</span>
-                      <strong>${fmtNum(cf.r2_class_b_month.used)} / ${fmtNum(cf.r2_class_b_month.hard_cap)} (${cf.r2_class_b_month.used_percent_of_cap}%)</strong>
+                      <strong>${fmtNum(cf.r2_class_b_month.used)} / ${fmtNum(cf.r2_class_b_month.free_tier)} (${cf.r2_class_b_month.used_percent_of_free_tier}% Free)</strong>
                     </div>
-                    <div class="upload-progress-bar">
-                      <div class="upload-progress-fill ${barColorClass(readPct)}" style="width:${readPct}%;"></div>
+                    <div class="upload-progress-bar quota-bar-marked">
+                      <div class="upload-progress-fill ${barColorClass(readFreePct)}" style="width:${readFreePct}%;"></div>
+                      <span class="quota-threshold-mark" style="left:${warnThreshold}%;" title="Ngưỡng đặt lệnh cảnh báo tháng (${warnThreshold}%)"></span>
                     </div>
                   </div>
 
                   <div class="quota-row">
                     <div class="quota-row-head">
                       <span>Lượt ghi tháng này — R2 Class A (Free: ${fmtNum(cf.r2_class_a_month.free_tier)} req)</span>
-                      <strong>${fmtNum(cf.r2_class_a_month.used)} / ${fmtNum(cf.r2_class_a_month.hard_cap)} (${cf.r2_class_a_month.used_percent_of_cap}%)</strong>
+                      <strong>${fmtNum(cf.r2_class_a_month.used)} / ${fmtNum(cf.r2_class_a_month.free_tier)} (${cf.r2_class_a_month.used_percent_of_free_tier}% Free)</strong>
                     </div>
-                    <div class="upload-progress-bar">
-                      <div class="upload-progress-fill ${barColorClass(writePct)}" style="width:${writePct}%;"></div>
+                    <div class="upload-progress-bar quota-bar-marked">
+                      <div class="upload-progress-fill ${barColorClass(writeFreePct)}" style="width:${writeFreePct}%;"></div>
+                      <span class="quota-threshold-mark" style="left:${warnThreshold}%;" title="Ngưỡng đặt lệnh cảnh báo tháng (${warnThreshold}%)"></span>
                     </div>
                   </div>
 
                   <div class="quota-row">
                     <div class="quota-row-head">
                       <span>Request API hôm nay (Workers Free: ${fmtNum(cf.worker_requests_today.free_tier)}/ngày)</span>
-                      <strong>${fmtNum(cf.worker_requests_today.used)} / ${fmtNum(cf.worker_requests_today.hard_cap)} (${cf.worker_requests_today.used_percent_of_cap}%)</strong>
+                      <strong>${fmtNum(cf.worker_requests_today.used)} / ${fmtNum(cf.worker_requests_today.free_tier)} (${dailyFreePct}% Free)</strong>
                     </div>
-                    <div class="upload-progress-bar">
-                      <div class="upload-progress-fill ${barColorClass(dailyPct)}" style="width:${dailyPct}%;"></div>
+                    <div class="upload-progress-bar quota-bar-marked">
+                      <div class="upload-progress-fill ${barColorClass(dailyFreePct)}" style="width:${dailyFreePct}%;"></div>
+                      <span class="quota-threshold-mark" style="left:${warnThreshold}%;" title="Ngưỡng đặt lệnh cảnh báo tháng (${warnThreshold}%)"></span>
                     </div>
                   </div>
 
@@ -801,7 +845,7 @@ async function renderAdminPanelContent() {
                   </div>
                 </div>
                 <div class="admin-item-sub" style="margin-top:8px; white-space:normal;">
-                  Cơ chế bảo vệ 0đ tự động khóa ghi/đọc khi chạm ngưỡng an toàn (8 GB, 90% Class A/B, 95% req/ngày) để tuyệt đối không phát sinh chi phí.
+                  Quy tắc bắt buộc: Cho phép tải tối thiểu <strong>8 GB</strong>. Nếu bất kỳ điều kiện tính phí nào chạm <strong>&ge; ${warnThreshold}%</strong>, hệ thống tự động đặt <strong>lệnh cảnh báo duy trì suốt tháng ${escapeHtml(cf.month || "")}</strong> và buộc dừng trước ngưỡng phát sinh chi phí 0đ.
                 </div>
               </div>
             `;
@@ -1143,16 +1187,26 @@ function triggerDesktopStartupGreeting(username) {
 }
 
 async function bootstrap() {
-  // Xac minh lai phien dang nhap cu neu con Access Token hoac Refresh Token
-  if (authStorage.getAccessToken() || authStorage.getRefreshToken()) {
-    try {
-      const me = await api.me();
-      state.user = me.user;
-      authStorage.saveSession({ user: me.user });
-    } catch {
-      authStorage.clear();
-      state.user = null;
+  // Tu dong phuc hoi phien dang nhap qua HttpOnly cookie (nho thiet bi, khong can dang nhap lai)
+  try {
+    const sess = await api.session();
+    if (sess && sess.authenticated && sess.user) {
+      state.user = sess.user;
+      authStorage.saveSession({ user: sess.user });
+    } else {
+      // Ho tro chuyen tiep 1 lan duy nhat tu phien localStorage cu sang HttpOnly cookie moi
+      const legacyRefresh = authStorage.consumeLegacyRefreshToken();
+      if (legacyRefresh && (await tryRefreshToken(legacyRefresh))) {
+        const upgraded = authStorage.getUser();
+        state.user = upgraded;
+      } else {
+        authStorage.clear();
+        state.user = null;
+      }
     }
+  } catch {
+    authStorage.clear();
+    state.user = null;
   }
 
   // Gui ten user dang dang nhap cho ung dung desktop phat loi chao AI giong nu

@@ -38,7 +38,7 @@ export default defineConfig({
       JWT_SECRET_KEY: bindings.secret(),
       APP_ENV: bindings.text("production"),
       JWT_ACCESS_EXPIRE_MINUTES: bindings.text("30"),
-      JWT_REFRESH_EXPIRE_DAYS: bindings.text("7"),
+      JWT_REFRESH_EXPIRE_DAYS: bindings.text("90"),
       // Strict 0d guardrails (Cloudflare Free Tier: R2 10GB / 1M Class A / 10M Class B; Workers 100k/day)
       MAX_STORAGE_BYTES: bindings.text("8589934592"), // 8 GB hard cap
       MAX_AUDIO_SIZE_BYTES: bindings.text("157286400"), // 150 MB per audio file (multipart for >80MB)

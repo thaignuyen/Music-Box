@@ -59,7 +59,7 @@ export async function openLoginModal(mode, { onSuccess }) {
       ${tabsHtml}
       ${
         subTab === "admin_setup"
-          ? `<p class="form-label" style="margin-bottom:12px;">Hệ thống chưa có tài khoản Admin. Tạo tài khoản Admin đầu tiên để quản lý kho nhạc.</p>`
+          ? `<p class="form-label" style="margin-bottom:12px;">Hệ thống chỉ cho phép duy nhất 1 tài khoản Admin. Tạo tài khoản Admin duy nhất để quản lý kho nhạc.</p>`
           : ""
       }
       <form id="authModalForm">
@@ -78,14 +78,24 @@ export async function openLoginModal(mode, { onSuccess }) {
             : `
               <div class="form-group">
                 <label class="form-label">Username hoặc Email</label>
-                <input class="form-input" name="identifier" required placeholder="Nhập username hoặc email..." />
+                <input class="form-input" name="identifier" required autocomplete="username" placeholder="Nhập username hoặc email..." />
               </div>
             `
         }
         <div class="form-group">
           <label class="form-label">Mật khẩu</label>
-          <input class="form-input" type="password" name="password" required minlength="${subTab === "admin_setup" ? 8 : 6}" placeholder="Nhập mật khẩu..." />
+          <input class="form-input" type="password" name="password" required autocomplete="${isRegisterLike ? "new-password" : "current-password"}" minlength="${subTab === "admin_setup" ? 8 : 6}" placeholder="Nhập mật khẩu..." />
         </div>
+        ${
+          subTab !== "user_register"
+            ? `
+              <label class="form-group" style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; color:var(--text-secondary); margin-bottom:14px;">
+                <input type="checkbox" name="remember_device" checked style="width:15px; height:15px; accent-color:#fff; cursor:pointer;" />
+                <span>Ghi nhớ thiết bị này (lưu Cookie bảo mật, lần sau tự động đăng nhập)</span>
+              </label>
+            `
+            : ""
+        }
         <div class="form-error hidden" id="authErrorMsg"></div>
         <div class="form-success hidden" id="authSuccessMsg"></div>
         <button type="submit" class="btn btn-primary" style="width:100%; border-radius:8px;">
@@ -125,12 +135,14 @@ export async function openLoginModal(mode, { onSuccess }) {
             username: fd.get("username"),
             email: fd.get("email"),
             password: fd.get("password"),
+            remember_device: fd.get("remember_device") === "on",
           });
         } else {
           data = await api.login({
             identifier: fd.get("identifier"),
             password: fd.get("password"),
             expected_role: mode === "admin" ? "admin" : null,
+            remember_device: fd.get("remember_device") === "on",
           });
         }
 

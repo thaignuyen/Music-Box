@@ -121,6 +121,23 @@ CREATE TABLE IF NOT EXISTS multipart_uploads (
     created_at TEXT NOT NULL
 );
 
+-- 8. Bang luu lenh canh bao bat buoc trong ca thang khi cham >= 90% dieu kien tinh tien
+CREATE TABLE IF NOT EXISTS monthly_quota_alerts (
+    month_key TEXT NOT NULL,
+    metric_key TEXT NOT NULL,
+    threshold_percent INTEGER NOT NULL DEFAULT 90,
+    peak_percent REAL NOT NULL,
+    peak_value INTEGER NOT NULL,
+    limit_value INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    triggered_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (month_key, metric_key)
+);
+
+-- Rang buoc cung o tang DB: CHI CHO PHEP DUY NHAT 1 TAI KHOAN ADMIN
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_admin ON users(role) WHERE role = 'admin';
+
 -- Chi muc tang toc tim kiem va loc du lieu public / phe duyet
 CREATE INDEX IF NOT EXISTS idx_users_approval ON users(approval_status);
 CREATE INDEX IF NOT EXISTS idx_albums_public ON albums(is_public);

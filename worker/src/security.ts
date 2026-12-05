@@ -28,11 +28,17 @@ export interface AuthenticatedUser {
   created_at: string;
 }
 
+export const ACCESS_COOKIE_NAME = "lpm_access";
+export const REFRESH_COOKIE_NAME = "lpm_refresh";
+export const REMEMBER_DEVICE_DAYS = 90;
+export const SESSION_ONLY_REFRESH_DAYS = 1;
+
 export interface JwtPayload {
   sub: string;
   username?: string;
   role?: string;
   jti?: string;
+  rem?: boolean;
   type: "access" | "refresh";
   iat: number;
   exp: number;
@@ -286,15 +292,21 @@ export async function createAccessToken(
 export async function createRefreshToken(
   userId: number,
   env: Env,
-): Promise<{ rawToken: string; tokenHash: string; expiresAtIso: string }> {
+  rememberDevice = true,
+): Promise<{ rawToken: string; tokenHash: string; expiresAtIso: string; maxAgeSeconds: number }> {
   const secret = requireJwtSecret(env);
-  const expireDays = parseEnvInt(env.JWT_REFRESH_EXPIRE_DAYS, 7);
+  const configuredDays = parseEnvInt(env.JWT_REFRESH_EXPIRE_DAYS, REMEMBER_DEVICE_DAYS);
+  const expireDays = rememberDevice
+    ? Math.max(configuredDays, REMEMBER_DEVICE_DAYS)
+    : SESSION_ONLY_REFRESH_DAYS;
   const nowMs = Date.now();
-  const expMs = nowMs + expireDays * 86_400_000;
+  const maxAgeSeconds = expireDays * 86_400;
+  const expMs = nowMs + maxAgeSeconds * 1000;
   const rawToken = await signJwt(
     {
       sub: String(userId),
       jti: crypto.randomUUID().replace(/-/g, ""),
+      rem: rememberDevice,
       type: "refresh",
       iat: Math.floor(nowMs / 1000),
       exp: Math.floor(expMs / 1000),
@@ -302,7 +314,119 @@ export async function createRefreshToken(
     secret,
   );
   const tokenHash = await hashToken(rawToken);
-  return { rawToken, tokenHash, expiresAtIso: new Date(expMs).toISOString() };
+  return { rawToken, tokenHash, expiresAtIso: new Date(expMs).toISOString(), maxAgeSeconds };
+}
+
+export function parseCookies(cookieHeader: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export function getCookie(request: Request, name: string): string | null {
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const val = cookies[name];
+  return val && val.length > 0 ? val : null;
+}
+
+function isSecureRequest(request: Request): boolean {
+  const proto = request.headers.get("X-Forwarded-Proto");
+  if (proto) return proto.toLowerCase() === "https";
+  try {
+    return new URL(request.url).protocol === "https:";
+  } catch {
+    return true;
+  }
+}
+
+function serializeCookie(
+  name: string,
+  value: string,
+  options: {
+    path: string;
+    httpOnly?: boolean;
+    secure?: boolean;
+    sameSite?: "Lax" | "Strict" | "None";
+    maxAge?: number;
+  },
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.path}`];
+  if (options.maxAge !== undefined) {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(options.maxAge))}`);
+  }
+  if (options.httpOnly !== false) {
+    parts.push("HttpOnly");
+  }
+  if (options.sameSite) {
+    parts.push(`SameSite=${options.sameSite}`);
+  }
+  if (options.secure) {
+    parts.push("Secure");
+  }
+  return parts.join("; ");
+}
+
+export function buildAuthCookies(
+  request: Request,
+  accessToken: string,
+  refreshToken: string,
+  env: Env,
+  rememberDevice: boolean,
+): string[] {
+  const secure = isSecureRequest(request);
+  const accessMaxAge = parseEnvInt(env.JWT_ACCESS_EXPIRE_MINUTES, 30) * 60;
+  const refreshDays = Math.max(parseEnvInt(env.JWT_REFRESH_EXPIRE_DAYS, REMEMBER_DEVICE_DAYS), REMEMBER_DEVICE_DAYS);
+  const refreshMaxAge = refreshDays * 86_400;
+
+  return [
+    serializeCookie(ACCESS_COOKIE_NAME, accessToken, {
+      path: "/",
+      httpOnly: true,
+      secure,
+      sameSite: "Lax",
+      maxAge: rememberDevice ? accessMaxAge : undefined,
+    }),
+    serializeCookie(REFRESH_COOKIE_NAME, refreshToken, {
+      path: "/api/auth",
+      httpOnly: true,
+      secure,
+      sameSite: "Lax",
+      maxAge: rememberDevice ? refreshMaxAge : undefined,
+    }),
+  ];
+}
+
+export function buildClearAuthCookies(request: Request): string[] {
+  const secure = isSecureRequest(request);
+  return [
+    serializeCookie(ACCESS_COOKIE_NAME, "", {
+      path: "/",
+      httpOnly: true,
+      secure,
+      sameSite: "Lax",
+      maxAge: 0,
+    }),
+    serializeCookie(REFRESH_COOKIE_NAME, "", {
+      path: "/api/auth",
+      httpOnly: true,
+      secure,
+      sameSite: "Lax",
+      maxAge: 0,
+    }),
+  ];
 }
 
 function extractBearerToken(request: Request, allowQueryToken: boolean): string | null {
@@ -315,6 +439,10 @@ function extractBearerToken(request: Request, allowQueryToken: boolean): string 
     const url = new URL(request.url);
     const qToken = url.searchParams.get("token")?.trim();
     if (qToken) return qToken;
+  }
+  const cookieToken = getCookie(request, ACCESS_COOKIE_NAME);
+  if (cookieToken) {
+    return cookieToken;
   }
   return null;
 }
