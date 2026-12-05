@@ -26,7 +26,7 @@ import {
   validatePngUpload,
   verifyPassword,
 } from "../worker/src/security.ts";
-import { parseRangeHeader } from "../worker/src/storage.ts";
+import { parseRangeHeader, resolveR2ContentRange } from "../worker/src/storage.ts";
 
 const TEST_ENV = {
   JWT_SECRET_KEY: "test-secret-key-at-least-32-characters-long-1234",
@@ -143,4 +143,29 @@ test("HTTP Range header RFC 9110 parsing", () => {
   assert.deepEqual(parseRangeHeader("bytes=900-5000", 1000), { start: 900, end: 999 });
   assert.throws(() => parseRangeHeader("bytes=1000-1200", 1000));
   assert.throws(() => parseRangeHeader("items=0-10", 1000));
+});
+
+test("resolveR2ContentRange handles Cloudflare runtime obj.range with undefined suffix", () => {
+  // Cloudflare Workers R2 runtime returns { offset, length, suffix: undefined }
+  const runtimeRange = { offset: 0, length: 65536, suffix: undefined };
+  assert.deepEqual(resolveR2ContentRange(3509678, runtimeRange, { offset: 0, length: 65536 }), {
+    start: 0,
+    end: 65535,
+    length: 65536,
+  });
+  assert.deepEqual(
+    resolveR2ContentRange(109302018, { offset: 1000000, length: 65536, suffix: undefined }, { offset: 1000000, length: 65536 }),
+    { start: 1000000, end: 1065535, length: 65536 },
+  );
+  assert.deepEqual(resolveR2ContentRange(1000, { suffix: 200 }, { suffix: 200 }), {
+    start: 800,
+    end: 999,
+    length: 200,
+  });
+  assert.deepEqual(resolveR2ContentRange(1000, { offset: 900, length: 500, suffix: undefined }, { offset: 900, length: 500 }), {
+    start: 900,
+    end: 999,
+    length: 100,
+  });
+  assert.throws(() => resolveR2ContentRange(1000, { offset: 1000, length: 10, suffix: undefined }, { offset: 1000, length: 10 }));
 });

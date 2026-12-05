@@ -10,6 +10,7 @@ const VIRTUAL_ID = "\0ogl-subset";
 
 await build({
   configFile: false,
+  publicDir: false,
   logLevel: "info",
   plugins: [
     {

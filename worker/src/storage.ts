@@ -184,6 +184,59 @@ export async function buildCachedImageResponse(
 }
 
 /**
+ * Resolve exact [start, end, length] for HTTP 206 Content-Range from R2's obj.range.
+ * Cloudflare's live R2 runtime exposes `suffix: undefined` on offset/length ranges,
+ * so `"suffix" in obj.range` is true even when suffix is undefined — always check typeof === "number".
+ */
+export function resolveR2ContentRange(
+  totalSize: number,
+  objRange: R2Range | undefined,
+  requestedRange: R2Range,
+): { start: number; end: number; length: number } {
+  const effective = objRange ?? requestedRange;
+  const suffixVal =
+    "suffix" in effective && typeof effective.suffix === "number" && Number.isFinite(effective.suffix)
+      ? effective.suffix
+      : "suffix" in requestedRange &&
+          typeof requestedRange.suffix === "number" &&
+          Number.isFinite(requestedRange.suffix)
+        ? requestedRange.suffix
+        : undefined;
+
+  let start = 0;
+  let length = totalSize;
+  if (suffixVal !== undefined) {
+    length = Math.min(suffixVal, totalSize);
+    start = Math.max(0, totalSize - length);
+  } else {
+    const offsetVal =
+      "offset" in effective && typeof effective.offset === "number" && Number.isFinite(effective.offset)
+        ? effective.offset
+        : "offset" in requestedRange &&
+            typeof requestedRange.offset === "number" &&
+            Number.isFinite(requestedRange.offset)
+          ? requestedRange.offset
+          : 0;
+    start = offsetVal;
+    if (start >= totalSize) {
+      throw new HttpError(416, "Khoang byte vuot qua kich thuoc file", {
+        "Content-Range": `bytes */${totalSize}`,
+      });
+    }
+    const reqLen =
+      "length" in effective && typeof effective.length === "number" && Number.isFinite(effective.length)
+        ? effective.length
+        : "length" in requestedRange &&
+            typeof requestedRange.length === "number" &&
+            Number.isFinite(requestedRange.length)
+          ? requestedRange.length
+          : totalSize - start;
+    length = Math.min(reqLen, totalSize - start);
+  }
+  return { start, end: start + length - 1, length };
+}
+
+/**
  * Stream audio/voice directly from R2 with full RFC 9110 HTTP Range Requests (206).
  * Uses ONLY 1 R2 Class B operation per request (avoids head() + get() double billing!).
  */
@@ -256,24 +309,7 @@ export async function buildMediaStreamResponse(
     }
 
     const totalSize = obj.size;
-    let start = 0;
-    let length = totalSize;
-    if (obj.range) {
-      if ("suffix" in obj.range) {
-        length = Math.min(obj.range.suffix, totalSize);
-        start = Math.max(0, totalSize - length);
-      } else {
-        start = obj.range.offset ?? 0;
-        if (start >= totalSize) {
-          throw new HttpError(416, "Khoang byte vuot qua kich thuoc file", {
-            "Content-Range": `bytes */${totalSize}`,
-          });
-        }
-        const reqLen = obj.range.length ?? totalSize - start;
-        length = Math.min(reqLen, totalSize - start);
-      }
-    }
-    const end = start + length - 1;
+    const { start, end, length } = resolveR2ContentRange(totalSize, obj.range, r2Range);
     ctx.waitUntil(addEgressBytes(env, length));
 
     return new Response(obj.body, {
