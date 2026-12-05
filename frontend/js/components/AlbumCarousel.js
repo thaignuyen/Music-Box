@@ -8,7 +8,7 @@
  */
 
 import { withMediaAuth } from "../api.js";
-import { mountAccordionGallery } from "./AccordionGallery.js";
+import { mountAccordionGallery } from "./AccordionGallery.js?v=2";
 
 const MAX_VISIBLE_PANELS = 7;
 const containerStates = new WeakMap();

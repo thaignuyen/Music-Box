@@ -10,7 +10,7 @@
  */
 
 import { withMediaAuth } from "../api.js";
-import { escapeHtml, formatTime, ICONS, showToast } from "../utils.js";
+import { escapeHtml, formatTime, ICONS, showToast } from "../utils.js?v=2";
 import { createAudioProgressBar } from "./AudioProgressBar.js";
 import { CrystalizedBall } from "./CrystalizedBall.js";
 import { HoloCard } from "./HoloCard.js";
@@ -24,12 +24,14 @@ export class FullscreenPlayer {
     this.pickMode = false;
     this.pickedIndices = [];
     this.dragSourceIdx = null;
+    this.mobilePlaylistOpen = false;
     this._lastCoverKey = null;
     this.holoCard = null;
     this.crystalBall = null;
 
     this._renderShell();
     this._bindGlobalKeys();
+    this._bindMobileDrawerGestures();
   }
 
   _renderShell() {
@@ -37,16 +39,20 @@ export class FullscreenPlayer {
       <div class="fs-ambient-bg" id="fsAmbientBg"></div>
       <div class="fs-layout">
         <!-- Cot trai: Trinh phat nhac chinh -->
-        <div class="fs-stage">
+        <div class="fs-stage" id="fsStage">
           <div class="fs-topbar">
-            <button type="button" class="btn btn-sm fs-top-btn" id="fsMinimizeBtn" title="Thu nhỏ trình phát (Esc)">
+            <button type="button" class="icon-btn fs-top-icon fs-minimize-btn" id="fsMinimizeBtn" title="Thu nhỏ trình phát (Esc)" aria-label="Thu nhỏ trình phát">
               ${ICONS.chevronDown}
-              <span>Thu nhỏ</span>
             </button>
             <div class="fs-context-pill" id="fsContextPill">Đang phát nhạc</div>
-            <button type="button" class="icon-btn fs-top-icon" id="fsBrowserFsBtn" title="Toàn màn hình trình duyệt" aria-label="Toàn màn hình trình duyệt">
-              ${ICONS.expand}
-            </button>
+            <div class="fs-topbar-right">
+              <button type="button" class="icon-btn fs-top-icon fs-browser-fs-btn" id="fsBrowserFsBtn" title="Toàn màn hình trình duyệt" aria-label="Toàn màn hình trình duyệt">
+                ${ICONS.expand}
+              </button>
+              <button type="button" class="icon-btn fs-top-icon fs-playlist-toggle-btn" id="fsPlaylistToggleBtn" title="Mở danh sách nhạc album" aria-label="Mở danh sách nhạc album" aria-expanded="false" aria-controls="fsPlaylistPanel">
+                ${ICONS.chevronLeft}
+              </button>
+            </div>
           </div>
 
           <div class="fs-center">
@@ -82,20 +88,29 @@ export class FullscreenPlayer {
           </div>
         </div>
 
-        <!-- Cot phai: Danh sach nhac cua album dang phat (cuon len/xuong + danh so thu tu) -->
-        <aside class="fs-playlist-panel" aria-label="Danh sách nhạc trong album đang phát">
+        <!-- Nen mo khi mo ngan keo danh sach nhac tren mobile -->
+        <div class="fs-playlist-backdrop" id="fsPlaylistBackdrop" aria-hidden="true"></div>
+
+        <!-- Cot phai (Desktop) / Ngan keo 1/2 man hinh tu mep phai (Mobile) -->
+        <aside class="fs-playlist-panel" id="fsPlaylistPanel" aria-label="Danh sách nhạc trong album đang phát">
           <div class="fs-playlist-header">
             <div class="fs-playlist-heading">
-              <div>
-                <div class="fs-playlist-title" id="fsAlbumHeading">Danh sách nhạc</div>
-                <div class="fs-playlist-sub" id="fsAlbumSub">0 bài hát</div>
+              <div class="fs-playlist-heading-left">
+                <button type="button" class="icon-btn fs-playlist-close-btn" id="fsPlaylistCloseBtn" title="Đóng danh sách nhạc" aria-label="Đóng danh sách nhạc">
+                  ${ICONS.chevronRight}
+                </button>
+                <div class="fs-playlist-heading-text">
+                  <div class="fs-playlist-title" id="fsAlbumHeading">Danh sách nhạc</div>
+                  <div class="fs-playlist-sub" id="fsAlbumSub">0 bài hát</div>
+                </div>
               </div>
               <div class="fs-playlist-tools">
                 <button type="button" class="btn btn-sm" id="fsPickOrderBtn" title="Bấm từng ô nhạc để đánh số 1, 2, 3...">
                   ${ICONS.listOrdered}
-                  <span>Đánh số 1-2-3</span>
+                  <span class="fs-pick-label-full">Đánh số 1-2-3</span>
+                  <span class="fs-pick-label-compact" aria-hidden="true">1-2-3</span>
                 </button>
-                <button type="button" class="icon-btn" id="fsResetOrderBtn" title="Đặt lại thứ tự gốc của album">
+                <button type="button" class="icon-btn" id="fsResetOrderBtn" title="Đặt lại thứ tự gốc của album" aria-label="Đặt lại thứ tự gốc">
                   ${ICONS.reset}
                 </button>
               </div>
@@ -129,6 +144,7 @@ export class FullscreenPlayer {
 
     // Tham chieu DOM
     this.elAmbientBg = this.mountEl.querySelector("#fsAmbientBg");
+    this.elStage = this.mountEl.querySelector("#fsStage");
     this.elContextPill = this.mountEl.querySelector("#fsContextPill");
     this.elVisualizer = this.mountEl.querySelector("#fsVisualizerMount");
     this.elArtwork = this.mountEl.querySelector("#fsArtworkBox");
@@ -140,6 +156,10 @@ export class FullscreenPlayer {
     this.btnPlayPause = this.mountEl.querySelector("#fsBtnPlayPause");
     this.btnShuffle = this.mountEl.querySelector("#fsBtnShuffle");
     this.btnRepeat = this.mountEl.querySelector("#fsBtnRepeat");
+    this.btnPlaylistToggle = this.mountEl.querySelector("#fsPlaylistToggleBtn");
+    this.btnPlaylistClose = this.mountEl.querySelector("#fsPlaylistCloseBtn");
+    this.elPlaylistPanel = this.mountEl.querySelector("#fsPlaylistPanel");
+    this.elPlaylistBackdrop = this.mountEl.querySelector("#fsPlaylistBackdrop");
     this.elAlbumHeading = this.mountEl.querySelector("#fsAlbumHeading");
     this.elAlbumSub = this.mountEl.querySelector("#fsAlbumSub");
     this.elTrackList = this.mountEl.querySelector("#fsTrackList");
@@ -164,6 +184,18 @@ export class FullscreenPlayer {
       } else {
         document.exitFullscreen?.().catch(() => {});
       }
+    });
+
+    this.btnPlaylistToggle?.addEventListener("click", () => {
+      this.setMobilePlaylistOpen(!this.mobilePlaylistOpen);
+    });
+
+    this.btnPlaylistClose?.addEventListener("click", () => {
+      this.setMobilePlaylistOpen(false);
+    });
+
+    this.elPlaylistBackdrop?.addEventListener("click", () => {
+      this.setMobilePlaylistOpen(false);
     });
 
     this.btnPlayPause.addEventListener("click", () => this.player.togglePlay());
@@ -217,6 +249,98 @@ export class FullscreenPlayer {
     });
   }
 
+  setMobilePlaylistOpen(open) {
+    const next = Boolean(open);
+    this.mobilePlaylistOpen = next;
+    this.mountEl.classList.toggle("mobile-playlist-open", next);
+    if (this.btnPlaylistToggle) {
+      this.btnPlaylistToggle.setAttribute("aria-expanded", String(next));
+      const label = next ? "Đóng danh sách nhạc album" : "Mở danh sách nhạc album";
+      this.btnPlaylistToggle.title = label;
+      this.btnPlaylistToggle.setAttribute("aria-label", label);
+    }
+    if (this.elPlaylistBackdrop) {
+      this.elPlaylistBackdrop.setAttribute("aria-hidden", String(!next));
+    }
+    if (next) {
+      requestAnimationFrame(() => this._scrollActiveIntoView());
+    }
+  }
+
+  _bindMobileDrawerGestures() {
+    let startX = 0;
+    let startY = 0;
+    let trackingOpen = false;
+    let trackingClose = false;
+
+    const isDrawerViewport = () => typeof window !== "undefined" && window.innerWidth <= 1024;
+
+    this.elStage?.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!isDrawerViewport() || this.mobilePlaylistOpen || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        const nearRightEdge = touch.clientX >= window.innerWidth - 52;
+        const onToggleBtn = Boolean(e.target?.closest?.("#fsPlaylistToggleBtn"));
+        if (!nearRightEdge && !onToggleBtn) return;
+        startX = touch.clientX;
+        startY = touch.clientY;
+        trackingOpen = true;
+      },
+      { passive: true }
+    );
+
+    this.elStage?.addEventListener(
+      "touchend",
+      (e) => {
+        if (!trackingOpen) return;
+        trackingOpen = false;
+        const touch = e.changedTouches?.[0];
+        if (!touch) return;
+        const dx = touch.clientX - startX;
+        const dy = touch.clientY - startY;
+        if (dx <= -36 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          this.setMobilePlaylistOpen(true);
+        }
+      },
+      { passive: true }
+    );
+
+    this.elPlaylistPanel?.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!isDrawerViewport() || !this.mobilePlaylistOpen || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        startX = touch.clientX;
+        startY = touch.clientY;
+        trackingClose = true;
+      },
+      { passive: true }
+    );
+
+    this.elPlaylistPanel?.addEventListener(
+      "touchend",
+      (e) => {
+        if (!trackingClose) return;
+        trackingClose = false;
+        const touch = e.changedTouches?.[0];
+        if (!touch) return;
+        const dx = touch.clientX - startX;
+        const dy = touch.clientY - startY;
+        if (dx >= 44 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          this.setMobilePlaylistOpen(false);
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener("resize", () => {
+      if (!isDrawerViewport() && this.mobilePlaylistOpen) {
+        this.setMobilePlaylistOpen(false);
+      }
+    });
+  }
+
   _bindGlobalKeys() {
     document.addEventListener("keydown", (e) => {
       if (!this.player.isFullscreenOpen) return;
@@ -225,6 +349,8 @@ export class FullscreenPlayer {
           this.pickMode = false;
           this.pickedIndices = [];
           this.renderPlaylist();
+        } else if (this.mobilePlaylistOpen) {
+          this.setMobilePlaylistOpen(false);
         } else {
           this.player.closeFullscreen();
         }
@@ -295,6 +421,8 @@ export class FullscreenPlayer {
   setVisible(open) {
     this.mountEl.classList.toggle("hidden", !open);
     if (open) {
+      this.mountEl.scrollLeft = 0;
+      this.setMobilePlaylistOpen(false);
       this._ensureVisualizer();
       this.crystalBall?.setPaused(false);
       this.holoCard?.setPaused(false);
@@ -302,8 +430,11 @@ export class FullscreenPlayer {
       requestAnimationFrame(() => {
         this.crystalBall?.resize();
       });
-      this._scrollActiveIntoView();
+      if (typeof window === "undefined" || window.innerWidth > 1024) {
+        this._scrollActiveIntoView();
+      }
     } else {
+      this.setMobilePlaylistOpen(false);
       this.crystalBall?.setPaused(true);
       this.holoCard?.setPaused(true);
       this.pickMode = false;
@@ -582,9 +713,20 @@ export class FullscreenPlayer {
   }
 
   _scrollActiveIntoView() {
-    const active = this.elTrackList.querySelector(".fs-track-card.active");
-    if (active) {
-      active.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const active = this.elTrackList?.querySelector(".fs-track-card.active");
+    if (!active || !this.elTrackList) return;
+    // Chi cuon doc ben trong container .fs-track-list (khong dung scrollIntoView de tranh lam lech khung fullscreen)
+    const listTop = this.elTrackList.scrollTop;
+    const listHeight = this.elTrackList.clientHeight;
+    const itemTop = active.offsetTop - this.elTrackList.offsetTop;
+    const itemHeight = active.offsetHeight;
+    if (itemTop < listTop) {
+      this.elTrackList.scrollTo({ top: Math.max(0, itemTop - 8), behavior: "smooth" });
+    } else if (itemTop + itemHeight > listTop + listHeight) {
+      this.elTrackList.scrollTo({
+        top: Math.max(0, itemTop + itemHeight - listHeight + 8),
+        behavior: "smooth",
+      });
     }
   }
 }

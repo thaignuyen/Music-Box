@@ -7,10 +7,10 @@
  */
 
 import { api, authStorage, tryRefreshToken, withMediaAuth } from "./api.js";
-import { renderAlbumCarousel } from "./components/AlbumCarousel.js";
+import { renderAlbumCarousel } from "./components/AlbumCarousel.js?v=2";
 import { renderAdminSidebar } from "./components/AdminSidebar.js";
 import { renderAlbumManager } from "./components/AlbumForm.js";
-import { FullscreenPlayer } from "./components/FullscreenPlayer.js";
+import { FullscreenPlayer } from "./components/FullscreenPlayer.js?v=2";
 import { GreetingManager } from "./components/GreetingManager.js";
 import { renderGreetingSettings } from "./components/GreetingSettings.js";
 import { openLoginModal } from "./components/LoginForm.js";

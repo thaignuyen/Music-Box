@@ -68,8 +68,13 @@ export function mountAccordionGallery(
   let mediaSize = 320;
   let nonAnimatedMediaSize = 320;
   let lastMeasuredTotal = -1;
+  let lastMobileMode = null;
+  let scrollRafId = 0;
   let destroyed = false;
   let engagedByPointer = false;
+
+  const isMobileCarousel = () =>
+    !vertical && typeof window !== "undefined" && window.innerWidth <= 768;
 
   const prefersReduced =
     typeof window !== "undefined" && window.matchMedia
@@ -85,7 +90,9 @@ export function mountAccordionGallery(
   root.style.setProperty("--ag-text", textColor);
   root.style.setProperty("--ag-gap", `${gap}px`);
   root.style.setProperty("--ag-radius", `${radius}px`);
-  root.style.height = vertical ? `${Math.round(height * 1.6)}px` : `${height}px`;
+  if (!isMobileCarousel()) {
+    root.style.height = vertical ? `${Math.round(height * 1.6)}px` : `${height}px`;
+  }
   root.setAttribute("role", "list");
   root.setAttribute("aria-label", ariaLabel);
 
@@ -97,19 +104,60 @@ export function mountAccordionGallery(
   const playRefs = [];
 
   const syncRootStateClasses = (engaged) => {
-    root.classList.toggle("accordion-gallery--engaged", engaged);
-    root.classList.toggle("accordion-gallery--calm", !engaged);
+    const mobile = isMobileCarousel();
+    root.classList.toggle("accordion-gallery--mobile", mobile);
+    root.classList.toggle("accordion-gallery--engaged", !mobile && engaged);
+    root.classList.toggle("accordion-gallery--calm", mobile || !engaged);
+  };
+
+  const clearMobileInlineStyles = () => {
+    panelRefs.forEach((panel, i) => {
+      if (!panel) return;
+      panel.classList.remove("ag-panel--active");
+      panel.removeAttribute("aria-current");
+      if (gsap) {
+        gsap.set(panel, { clearProps: "flexGrow,rotateX,rotateY,transform,--ag-dim" });
+        if (overlayRefs[i]) gsap.set(overlayRefs[i], { clearProps: "--ag-dim" });
+        if (mediaRefs[i]) gsap.set(mediaRefs[i], { clearProps: "transform,x,y,xPercent,yPercent,--ag-gray,--ag-dim" });
+        if (barRefs[i]) gsap.set(barRefs[i], { clearProps: "opacity,x,transform" });
+        if (textGroupRefs[i]) gsap.set(textGroupRefs[i], { clearProps: "opacity,x,transform" });
+        if (playRefs[i]) gsap.set(playRefs[i], { clearProps: "opacity,x,transform" });
+      } else {
+        panel.style.flexGrow = "";
+        panel.style.removeProperty("--ag-dim");
+        if (mediaRefs[i]) {
+          mediaRefs[i].style.transform = "";
+          mediaRefs[i].style.removeProperty("--ag-gray");
+        }
+        if (barRefs[i]) barRefs[i].style.opacity = "";
+        if (textGroupRefs[i]) textGroupRefs[i].style.opacity = "";
+        if (playRefs[i]) playRefs[i].style.opacity = "";
+      }
+    });
   };
 
   const applyLayout = (animate) => {
     if (destroyed || !panelRefs.length) return;
 
+    const mobile = isMobileCarousel();
     const engaged = isEngaged();
     syncRootStateClasses(engaged);
 
+    if (mobile) {
+      if (tl) {
+        tl.kill();
+        tl = null;
+      }
+      root.style.height = "";
+      clearMobileInlineStyles();
+      return;
+    }
+
+    root.style.height = vertical ? `${Math.round(height * 1.6)}px` : `${height}px`;
+
     const r = Math.min(Math.max(expandRatio, 0.2), 0.9);
     const grow = count > 1 ? (r * (count - 1)) / (1 - r) : 1;
-    const isMobileStacked = !vertical && typeof window !== "undefined" && window.innerWidth <= 520;
+    const isMobileStacked = false;
 
     if (tl) tl.kill();
     const dur = animate && !prefersReduced ? duration : 0;
@@ -284,7 +332,7 @@ export function mountAccordionGallery(
     });
   };
 
-  const setActive = (nextIndex, animate = true, { fromPointer = false } = {}) => {
+  const setActive = (nextIndex, animate = true, { fromPointer = false, scrollIntoView = true } = {}) => {
     if (destroyed || count === 0) return;
     const normalized =
       nextIndex < 0 ? -1 : Math.min(Math.max(nextIndex, 0), count - 1);
@@ -294,6 +342,22 @@ export function mountAccordionGallery(
     active = normalized;
     const nextEngaged = isEngaged();
     engagedByPointer = nextEngaged && fromPointer;
+
+    if (isMobileCarousel()) {
+      if (scrollIntoView && normalized >= 0 && panelRefs[normalized]) {
+        root.scrollTo({
+          left: Math.max(0, panelRefs[normalized].offsetLeft - 2),
+          behavior: animate && !prefersReduced ? "smooth" : "auto",
+        });
+      }
+      if (prevActive !== active || firstRun) {
+        firstRun = false;
+        if (typeof onActiveChange === "function") {
+          onActiveChange(active, active >= 0 ? items[active] : null);
+        }
+      }
+      return;
+    }
 
     if (prevActive === active && prevEngaged === nextEngaged && !firstRun) return;
 
@@ -389,17 +453,20 @@ export function mountAccordionGallery(
     });
 
     // Click:
-    // - Voi album Remix (animated): neu chua mo (vd touch) thi mo rong truoc; neu dang mo thi chon album
+    // - Tren mobile: cham 1 lan de chon ngay album (khong bat double-tap)
+    // - Voi album Remix (animated) tren desktop: neu chua mo thi mo rong truoc; neu dang mo thi chon album
     // - Voi album thuong (static): chon ngay lap tuc, khong kich hoat animation accordion
     panel.addEventListener("click", (e) => {
-      if (animated) {
-        if (!isEngaged() || i !== active) {
-          e.preventDefault();
+      if (!isMobileCarousel()) {
+        if (animated) {
+          if (!isEngaged() || i !== active) {
+            e.preventDefault();
+            setActive(i, true, { fromPointer: false });
+            return;
+          }
+        } else if (isEngaged()) {
           setActive(i, true, { fromPointer: false });
-          return;
         }
-      } else if (isEngaged()) {
-        setActive(i, true, { fromPointer: false });
       }
 
       if (!item.link) e.preventDefault();
@@ -464,6 +531,34 @@ export function mountAccordionGallery(
     });
   }
 
+  // Dong bo cham chi bao khi nguoi dung vuot ngang danh sach album tren mobile
+  const onMobileScroll = () => {
+    if (destroyed || !isMobileCarousel() || !panelRefs.length) return;
+    if (scrollRafId) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = 0;
+      if (destroyed || !isMobileCarousel()) return;
+      const rootRect = root.getBoundingClientRect();
+      let closestIdx = 0;
+      let bestDist = Infinity;
+      panelRefs.forEach((p, idx) => {
+        if (!p) return;
+        const dist = Math.abs(p.getBoundingClientRect().left - rootRect.left);
+        if (dist < bestDist) {
+          bestDist = dist;
+          closestIdx = idx;
+        }
+      });
+      if (closestIdx !== active) {
+        active = closestIdx;
+        if (typeof onActiveChange === "function") {
+          onActiveChange(active, items[active] || null);
+        }
+      }
+    });
+  };
+  root.addEventListener("scroll", onMobileScroll, { passive: true });
+
   container.appendChild(root);
 
   const measure = () => {
@@ -471,8 +566,18 @@ export function mountAccordionGallery(
     const rect = root.getBoundingClientRect();
     const total = vertical ? rect.height : rect.width;
     if (total <= 0) return;
-    if (!firstRun && Math.abs(total - lastMeasuredTotal) < 0.5) return;
+
+    const mobile = isMobileCarousel();
+    const modeChanged = lastMobileMode !== mobile;
+    if (!firstRun && !modeChanged && Math.abs(total - lastMeasuredTotal) < 0.5) return;
     lastMeasuredTotal = total;
+    lastMobileMode = mobile;
+
+    if (mobile) {
+      applyLayout(false);
+      firstRun = false;
+      return;
+    }
 
     const r = Math.min(Math.max(expandRatio, 0.2), 0.9);
     const effectiveRatio = count === 1 ? 1 : r;
@@ -488,7 +593,7 @@ export function mountAccordionGallery(
     root.style.setProperty("--ag-media-size", `${animatedSize}px`);
     root.style.setProperty("--ag-static-media-size", `${staticSize}px`);
 
-    applyLayout(!firstRun && isEngaged());
+    applyLayout(!firstRun && !modeChanged && isEngaged());
     firstRun = false;
   };
 
@@ -524,6 +629,11 @@ export function mountAccordionGallery(
     },
     destroy() {
       destroyed = true;
+      root.removeEventListener("scroll", onMobileScroll);
+      if (scrollRafId) {
+        cancelAnimationFrame(scrollRafId);
+        scrollRafId = 0;
+      }
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
