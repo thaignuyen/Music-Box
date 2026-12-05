@@ -54,4 +54,4 @@ jobs:
           pip install fastapi uvicorn sqlalchemy alembic PyJWT argon2-cffi boto3 httpx python-multipart python-dotenv mutagen pytest
 
       - name: Run pytest
-        run: pytest -v
+        run: python -m pytest -v

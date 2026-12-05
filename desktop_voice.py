@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-from ctypes import wintypes
 from datetime import datetime, timezone
 import getpass
 import hashlib
@@ -24,6 +23,11 @@ import tempfile
 import threading
 import time
 
+if os.name == "nt":
+    from ctypes import wintypes
+else:
+    wintypes = None
+
 ROOT_DIR = Path(__file__).resolve().parent
 VOICE_CACHE_DIR = ROOT_DIR / "data" / "voice_cache"
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "local_playlist.db"
@@ -36,19 +40,23 @@ SUPPORTED_AI_VOICES = {AI_FEMALE_VOICE, AI_MALE_VOICE}
 AI_VOICE_RATE = "+0%"
 TTS_TIMEOUT_SECONDS = 12.0
 
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_winmm = ctypes.WinDLL("winmm", use_last_error=True)
+if os.name == "nt" and hasattr(ctypes, "WinDLL"):
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _winmm = ctypes.WinDLL("winmm", use_last_error=True)
 
-_kernel32.GetShortPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
-_kernel32.GetShortPathNameW.restype = wintypes.DWORD
+    _kernel32.GetShortPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    _kernel32.GetShortPathNameW.restype = wintypes.DWORD
 
-_winmm.mciSendStringW.argtypes = [
-    wintypes.LPCWSTR,
-    wintypes.LPWSTR,
-    wintypes.UINT,
-    wintypes.HANDLE,
-]
-_winmm.mciSendStringW.restype = wintypes.DWORD
+    _winmm.mciSendStringW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.UINT,
+        wintypes.HANDLE,
+    ]
+    _winmm.mciSendStringW.restype = wintypes.DWORD
+else:
+    _kernel32 = None
+    _winmm = None
 
 
 def get_windows_username() -> str:
