@@ -1,24 +1,32 @@
 /**
  * Component MusicUpload:
- * Quan ly Upload Nhac gom 2 cach:
- * 1. Keo tha / chon file truc tiep tu may (Drag & Drop + thanh tien trinh %).
- * 2. Dan duong link nhac (URL) -> he thong tu truy cap tai ve -> tu upload len kho -> tu xoa vinh vien file tam local (kem thanh tien trinh).
- * Kem Trinh nghe thu cho Admin (Admin Music Preview) va danh sach quan ly bai hat (Sua, An/Hien, Xoa).
+ * Quan ly Nhac cho Admin:
+ * 1. Chon / keo tha anh PNG rieng cho ban nhac (thay the khu vuc tai file nhac local).
+ * 2. Dan duong link nhac (URL) -> he thong tu truy cap tai ve -> tu upload len kho -> tu xoa vinh vien file tam local
+ *    -> tu dong gan anh PNG vua chon cho ban nhac do (kem thanh tien trinh).
+ * 3. Kem Trinh nghe thu cho Admin (Admin Music Preview) va danh sach quan ly bai hat (Xem anh, Nghe, Sua, Xoa).
  */
 
 import { api, withMediaAuth } from "../api.js";
-import { escapeHtml, formatBytes, formatTime, showToast } from "../utils.js";
+import { escapeHtml, formatBytes, formatTime, ICONS, showToast } from "../utils.js";
 
-const ALLOWED_AUDIO_EXT = [".mp3", ".wav", ".flac", ".m4a"];
-const MAX_AUDIO_BYTES = 150 * 1024 * 1024;
+const MAX_PNG_BYTES = 5 * 1024 * 1024;
 
 export function renderMusicManager(container, { albums, songs, previewSong, onPreviewChange, onChanged, onEditSongModal }) {
-  let selectedAudioFile = null;
-  let localPreviewUrl = "";
+  let selectedCoverFile = null;
+  let coverPreviewUrl = "";
   let previewLabel = previewSong
     ? `Nghe thử từ server: ${previewSong.title} - ${previewSong.artist}`
     : "Chưa chọn bài hát nghe thử";
   let previewSrc = previewSong ? withMediaAuth(previewSong.stream_url) : "";
+
+  const clearSelectedCover = () => {
+    selectedCoverFile = null;
+    if (coverPreviewUrl) {
+      URL.revokeObjectURL(coverPreviewUrl);
+      coverPreviewUrl = "";
+    }
+  };
 
   const render = () => {
     const albumOptions = [
@@ -27,20 +35,30 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
     ].join("");
 
     container.innerHTML = `
-      <!-- Phan 1: Tai nhac len R2 / Storage (bang file local hoac dan duong link URL) -->
+      <!-- Phan 1: Anh PNG cho ban nhac + Dan duong link nhac -->
       <div class="admin-section-block">
-        <div class="admin-block-title">Tải Nhạc Lên</div>
+        <div class="admin-block-title">Thêm Bản Nhạc &amp; Ảnh PNG</div>
         <form id="songUploadForm">
-          <div class="dropzone" id="audioDropzone">
-            <input type="file" id="audioFileInput" accept=".mp3,.wav,.flac,.m4a,audio/*" class="hidden" />
-            <div class="dropzone-main">${selectedAudioFile ? escapeHtml(selectedAudioFile.name) : "Kéo thả file nhạc vào đây"}</div>
-            <div class="dropzone-sub">
-              ${selectedAudioFile ? `Dung lượng: ${formatBytes(selectedAudioFile.size)}` : "hoặc click để chọn (MP3, WAV, FLAC, M4A &le; 150MB)"}
+          <div class="dropzone" id="songPngDropzone">
+            <input type="file" id="songPngFileInput" accept=".png,image/png" class="hidden" />
+            <div class="dropzone-main" id="songPngDropzoneMain">
+              ${selectedCoverFile ? escapeHtml(selectedCoverFile.name) : "Kéo thả ảnh PNG cho bản nhạc vào đây"}
+            </div>
+            <div class="dropzone-sub" id="songPngDropzoneSub">
+              ${
+                selectedCoverFile
+                  ? `Ảnh PNG &middot; Dung lượng: ${formatBytes(selectedCoverFile.size)}`
+                  : "hoặc click để chọn ảnh bìa riêng cho bản nhạc (chỉ hỗ trợ PNG &le; 5MB)"
+              }
+            </div>
+            <div id="songPngPreviewWrap" class="${coverPreviewUrl ? "" : "hidden"}">
+              <img class="cover-preview-img" id="songPngPreviewImg" src="${coverPreviewUrl ? escapeHtml(coverPreviewUrl) : ""}" alt="Xem trước ảnh PNG bản nhạc" />
+              <button type="button" class="btn btn-sm dropzone-clear-btn" id="clearSongPngBtn">Bỏ ảnh đã chọn</button>
             </div>
           </div>
 
           <div class="form-group">
-            <label class="form-label">Dán đường link nhạc</label>
+            <label class="form-label">Dán đường link nhạc *</label>
             <input
               class="form-input"
               id="songSourceUrlInput"
@@ -53,7 +71,7 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
           <div class="form-row-2">
             <div class="form-group">
               <label class="form-label">Tên bài hát</label>
-              <input class="form-input" id="songTitleInput" name="title" placeholder="Tự lấy từ link/file nếu để trống" />
+              <input class="form-input" id="songTitleInput" name="title" placeholder="Tự lấy từ link nếu để trống" />
             </div>
             <div class="form-group">
               <label class="form-label">Nghệ sĩ</label>
@@ -96,13 +114,23 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
           ${
             songs.length
               ? songs
-                  .map(
-                    (s) => `
+                  .map((s) => {
+                    const thumbHtml = s.cover_url
+                      ? `<img src="${escapeHtml(withMediaAuth(s.cover_url))}" alt="${escapeHtml(s.title)}" loading="lazy" />`
+                      : ICONS.music;
+                    return `
                 <div class="admin-item">
+                  <button
+                    type="button"
+                    class="admin-song-thumb"
+                    data-edit-song="${s.id}"
+                    title="Bấm để đổi ảnh PNG hoặc sửa bài hát"
+                    aria-label="Đổi ảnh PNG của ${escapeHtml(s.title)}"
+                  >${thumbHtml}</button>
                   <div class="admin-item-info">
                     <div class="admin-item-title">${escapeHtml(s.title)}</div>
                     <div class="admin-item-sub">
-                      ${escapeHtml(s.artist)} &middot; ${formatTime(s.duration)} &middot; ${escapeHtml(s.file_format)} &middot; ${s.is_public ? "Public" : "Ẩn"}
+                      ${escapeHtml(s.artist)} &middot; ${formatTime(s.duration)} &middot; ${escapeHtml(s.file_format)} &middot; ${s.is_public ? "Public" : "Ẩn"}${s.has_custom_cover ? " &middot; PNG" : ""}
                     </div>
                   </div>
                   <div class="admin-item-actions">
@@ -111,8 +139,8 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
                     <button type="button" class="btn btn-sm btn-danger" data-del-song="${s.id}">Xóa</button>
                   </div>
                 </div>
-              `
-                  )
+              `;
+                  })
                   .join("")
               : `<div class="admin-item-sub">Chưa có bài hát nào trong kho.</div>`
           }
@@ -120,9 +148,14 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
       </div>
     `;
 
-    // --- Logic 1: Keo tha / chon file nhac tu may local ---
-    const dropzone = container.querySelector("#audioDropzone");
-    const fileInput = container.querySelector("#audioFileInput");
+    // --- Logic 1: Keo tha / chon anh PNG cho ban nhac ---
+    const dropzone = container.querySelector("#songPngDropzone");
+    const fileInput = container.querySelector("#songPngFileInput");
+    const dropzoneMain = container.querySelector("#songPngDropzoneMain");
+    const dropzoneSub = container.querySelector("#songPngDropzoneSub");
+    const previewWrap = container.querySelector("#songPngPreviewWrap");
+    const previewImg = container.querySelector("#songPngPreviewImg");
+    const clearPngBtn = container.querySelector("#clearSongPngBtn");
     const urlInput = container.querySelector("#songSourceUrlInput");
     const titleInput = container.querySelector("#songTitleInput");
     const artistInput = container.querySelector("#songArtistInput");
@@ -130,49 +163,52 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
     const previewLabelEl = container.querySelector("#adminPreviewLabel");
     const submitBtn = container.querySelector("#songSubmitBtn");
 
-    const pickAudio = (file) => {
-      if (!file) return;
-      const lower = file.name.toLowerCase();
-      if (!ALLOWED_AUDIO_EXT.some((ext) => lower.endsWith(ext))) {
-        showToast("Chỉ hỗ trợ file nhạc MP3, WAV, FLAC, M4A", true);
-        return;
+    const syncPngDropzoneUI = () => {
+      if (selectedCoverFile && coverPreviewUrl) {
+        dropzoneMain.textContent = selectedCoverFile.name;
+        dropzoneSub.textContent = `Ảnh PNG · Dung lượng: ${formatBytes(selectedCoverFile.size)}`;
+        previewImg.src = coverPreviewUrl;
+        previewWrap.classList.remove("hidden");
+      } else {
+        dropzoneMain.textContent = "Kéo thả ảnh PNG cho bản nhạc vào đây";
+        dropzoneSub.textContent = "hoặc click để chọn ảnh bìa riêng cho bản nhạc (chỉ hỗ trợ PNG ≤ 5MB)";
+        previewImg.removeAttribute("src");
+        previewWrap.classList.add("hidden");
       }
-      if (file.size > MAX_AUDIO_BYTES) {
-        showToast("File nhạc vượt quá giới hạn 150MB", true);
-        return;
-      }
-
-      selectedAudioFile = file;
-      // Neu chon file local thi xoa o link de tranh nham lan giua 2 che do
-      urlInput.value = "";
-      if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-      localPreviewUrl = URL.createObjectURL(file);
-
-      dropzone.querySelector(".dropzone-main").textContent = file.name;
-      dropzone.querySelector(".dropzone-sub").textContent = `Dung lượng: ${formatBytes(file.size)}`;
-
-      if (!titleInput.value.trim()) {
-        titleInput.value = file.name.replace(/\.[^.]+$/, "");
-      }
-
-      // Nap vao trinh nghe thu cho Admin ngay lap tuc
-      previewLabel = `Nghe thử file chọn: ${file.name}`;
-      previewSrc = localPreviewUrl;
-      previewLabelEl.textContent = previewLabel;
-      previewAudio.src = localPreviewUrl;
     };
 
-    // Khi Admin dan duong link -> bo chon file local de uu tien tai tu link
-    urlInput.addEventListener("input", () => {
-      if (urlInput.value.trim() && selectedAudioFile) {
-        selectedAudioFile = null;
-        dropzone.querySelector(".dropzone-main").textContent = "Kéo thả file nhạc vào đây";
-        dropzone.querySelector(".dropzone-sub").textContent = "hoặc click để chọn (MP3, WAV, FLAC, M4A ≤ 150MB)";
+    const pickPng = (file) => {
+      if (!file) return;
+      const lower = file.name.toLowerCase();
+      if (!lower.endsWith(".png")) {
+        showToast("Chỉ hỗ trợ ảnh định dạng PNG (.png)", true);
+        return;
       }
-    });
+      if (file.size > MAX_PNG_BYTES) {
+        showToast("Ảnh PNG vượt quá giới hạn 5MB", true);
+        return;
+      }
 
-    dropzone.addEventListener("click", () => fileInput.click());
-    fileInput.addEventListener("change", () => pickAudio(fileInput.files[0]));
+      if (coverPreviewUrl) URL.revokeObjectURL(coverPreviewUrl);
+      selectedCoverFile = file;
+      coverPreviewUrl = URL.createObjectURL(file);
+      syncPngDropzoneUI();
+    };
+
+    dropzone.addEventListener("click", (e) => {
+      if (e.target.closest("#clearSongPngBtn")) return;
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", () => {
+      pickPng(fileInput.files[0]);
+      fileInput.value = "";
+    });
+    clearPngBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearSelectedCover();
+      fileInput.value = "";
+      syncPngDropzoneUI();
+    });
     dropzone.addEventListener("dragover", (e) => {
       e.preventDefault();
       dropzone.classList.add("drag-over");
@@ -181,10 +217,10 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
     dropzone.addEventListener("drop", (e) => {
       e.preventDefault();
       dropzone.classList.remove("drag-over");
-      pickAudio(e.dataTransfer.files[0]);
+      pickPng(e.dataTransfer.files[0]);
     });
 
-    // --- Logic 2: Xu ly submit -> Tu tai link (tai ve -> upload -> xoa tam) HOAC upload file local ---
+    // --- Logic 2: Xu ly submit -> Tai nhac tu duong link + gan anh PNG cho ban nhac do ---
     const form = container.querySelector("#songUploadForm");
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -194,6 +230,12 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
       const artistVal = artistInput.value.trim();
       const rawAlbum = form.album_id.value;
       const isPublic = form.is_public.checked;
+
+      if (!sourceUrl) {
+        showToast("Vui lòng dán đường link nhạc", true);
+        urlInput.focus();
+        return;
+      }
 
       const progressWrap = container.querySelector("#audioUploadProgress");
       const progressFill = container.querySelector("#audioProgressFill");
@@ -206,91 +248,70 @@ export function renderMusicManager(container, { albums, songs, previewSong, onPr
         progressText.style.color = isError ? "var(--danger)" : "";
       };
 
-      // Truong hop A: Admin dan duong link nhac (URL)
-      if (sourceUrl) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "Đang xử lý đường link...";
-        setProgress(5, "Đang gửi đường link tới server...");
-
-        try {
-          const started = await api.importSongFromUrl({
-            url: sourceUrl,
-            title: titleVal,
-            artist: artistVal,
-            album_id: rawAlbum ? Number(rawAlbum) : null,
-            is_public: isPublic,
-          });
-
-          // Theo doi tien trinh 3 buoc (tai ve -> tu dong upload -> xoa vinh vien file tam local)
-          let finalStatus = null;
-          while (true) {
-            await new Promise((r) => setTimeout(r, 350));
-            const st = await api.getImportStatus(started.job_id);
-            setProgress(st.progress, `${st.message} (${st.progress}%)`);
-
-            if (st.stage === "done") {
-              finalStatus = st;
-              break;
-            }
-            if (st.stage === "error") {
-              throw new Error(st.message || "Tải nhạc từ đường link thất bại");
-            }
-          }
-
-          const uploaded = finalStatus.song;
-          showToast(`Đã tải lên & xóa vĩnh viễn file tạm local: ${uploaded.title}`);
-          if (typeof onPreviewChange === "function") onPreviewChange(uploaded);
-          onChanged();
-        } catch (err) {
-          showToast(err.message, true);
-          // Giu nguyen thong bao loi ngay duoi thanh tien trinh de Admin de doc nguyen nhan
-          setProgress(0, `Lỗi: ${err.message}`, true);
-          submitBtn.disabled = false;
-          submitBtn.textContent = "Tải lên";
-        }
-        return;
-      }
-
-      // Truong hop B: Admin keo tha / chon file nhac truc tiep tu may
-      if (!selectedAudioFile) {
-        showToast("Vui lòng chọn file nhạc hoặc dán đường link nhạc", true);
-        return;
-      }
-
-      const finalTitle = titleVal || selectedAudioFile.name.replace(/\.[^.]+$/, "");
-      const finalArtist = artistVal || "Unknown Artist";
-
-      const fd = new FormData();
-      fd.append("file", selectedAudioFile);
-      fd.append("title", finalTitle);
-      fd.append("artist", finalArtist);
-      fd.append("album_id", rawAlbum);
-      fd.append("duration", "0");
-      fd.append("is_public", isPublic ? "true" : "false");
+      const hasPng = Boolean(selectedCoverFile);
+      const pngToUpload = selectedCoverFile;
 
       submitBtn.disabled = true;
-      submitBtn.textContent = "Đang tải lên...";
-      setProgress(0, "Đang tải nhạc lên kho lưu trữ: 0%");
+      submitBtn.textContent = "Đang xử lý đường link...";
+      setProgress(5, "Đang gửi đường link tới server...");
 
       try {
-        const res = await api.uploadSong(fd, (pct) => {
-          setProgress(pct, `Đang tải nhạc lên kho lưu trữ: ${pct}%`);
+        const started = await api.importSongFromUrl({
+          url: sourceUrl,
+          title: titleVal,
+          artist: artistVal,
+          album_id: rawAlbum ? Number(rawAlbum) : null,
+          is_public: isPublic,
         });
 
-        const uploaded = res.song;
-        showToast(`Đã tải lên thành công: ${uploaded.title}`);
-        selectedAudioFile = null;
+        // Theo doi tien trinh 3 buoc (tai ve -> tu dong upload -> xoa vinh vien file tam local)
+        let finalStatus = null;
+        while (true) {
+          await new Promise((r) => setTimeout(r, 350));
+          const st = await api.getImportStatus(started.job_id);
+          const scaledPct = hasPng ? Math.round(st.progress * 0.88) : st.progress;
+          setProgress(scaledPct, `${st.message} (${st.progress}%)`);
+
+          if (st.stage === "done") {
+            finalStatus = st;
+            break;
+          }
+          if (st.stage === "error") {
+            throw new Error(st.message || "Tải nhạc từ đường link thất bại");
+          }
+        }
+
+        let uploaded = finalStatus.song;
+
+        // Neu Admin da chon anh PNG -> tu dong tai anh PNG gan cho ban nhac vua tao
+        if (pngToUpload && uploaded?.id) {
+          submitBtn.textContent = "Đang tải ảnh PNG...";
+          setProgress(90, "Đang tải ảnh PNG cho bản nhạc...");
+          try {
+            const coverRes = await api.uploadSongCover(uploaded.id, pngToUpload, (pct) => {
+              setProgress(90 + Math.round(pct * 0.1), `Đang tải ảnh PNG cho bản nhạc: ${pct}%`);
+            });
+            uploaded = coverRes.song || uploaded;
+            showToast(`Đã tải lên bản nhạc kèm ảnh PNG: ${uploaded.title}`);
+          } catch (coverErr) {
+            showToast(`Đã thêm bản nhạc nhưng chưa lưu được ảnh PNG: ${coverErr.message}`, true);
+          }
+        } else {
+          showToast(`Đã tải lên & xóa vĩnh viễn file tạm local: ${uploaded.title}`);
+        }
+
+        clearSelectedCover();
         if (typeof onPreviewChange === "function") onPreviewChange(uploaded);
         onChanged();
       } catch (err) {
         showToast(err.message, true);
-        progressWrap.classList.add("hidden");
+        setProgress(0, `Lỗi: ${err.message}`, true);
         submitBtn.disabled = false;
         submitBtn.textContent = "Tải lên";
       }
     });
 
-    // --- Logic 3: Nut Nghe thu / Sua / Xoa trong danh sach bai hat Admin ---
+    // --- Logic 3: Nut Nghe thu / Sua (va doi anh PNG) / Xoa trong danh sach bai hat Admin ---
     container.querySelectorAll("[data-preview-song]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const song = songs.find((s) => s.id === Number(btn.dataset.previewSong));

@@ -10,10 +10,13 @@
 
 import { withMediaAuth } from "../api.js";
 import { escapeHtml, formatTime, ICONS, showToast } from "../utils.js";
+import { AudioAnalyser } from "./AudioAnalyser.js";
 import { createAudioProgressBar } from "./AudioProgressBar.js";
 import { createVolumeControl } from "./VolumeControl.js";
 
 const PLAYER_STATE_KEY = "lpm_player_state";
+const RECENT_SONGS_KEY = "lpm_recent_songs";
+const MAX_RECENT_HISTORY = 30;
 
 export class MusicPlayer {
   constructor(mountEl, { onStateChange, onToggleQueue, onTimeUpdate, onFullscreenChange } = {}) {
@@ -25,7 +28,9 @@ export class MusicPlayer {
 
     // The <audio> duy nhat duoc giu song xuyen suot phien lam viec
     this.audio = new Audio();
+    this.audio.crossOrigin = "anonymous";
     this.audio.preload = "metadata";
+    this.analyser = new AudioAnalyser(this.audio);
 
     // Trang thai phat nhac mac dinh
     this.queue = [];
@@ -38,6 +43,7 @@ export class MusicPlayer {
     this.repeatMode = "off"; // 'off' | 'all' | 'one'
     this.volume = 0.85;
     this._pendingRestoreTime = 0;
+    this.recentSongs = [];
 
     this._restoreState();
     this._renderShell();
@@ -52,21 +58,80 @@ export class MusicPlayer {
       : null;
   }
 
+  /** Lay danh sach bai hat da tung nghe gan nhat (moi nhat len dau) */
+  getRecentSongs(limit = 3) {
+    if (limit === null || limit === undefined) {
+      return [...this.recentSongs];
+    }
+    return this.recentSongs.slice(0, Math.max(0, Number(limit) || 0));
+  }
+
+  /** Xoa 1 bai hat khoi lich su nghe gan day (khi bai bi xoa khoi kho) */
+  removeRecentSong(songId) {
+    const id = Number(songId);
+    if (!Number.isFinite(id)) return;
+    const next = this.recentSongs.filter((item) => Number(item.id) !== id);
+    if (next.length !== this.recentSongs.length) {
+      this.recentSongs = next;
+      this._persistRecentSongs();
+    }
+  }
+
+  /** Dong bo metadata moi nhat (ten, nghe si, anh PNG...) vao hang doi & lich su dang phat */
+  syncSongs(freshSongs) {
+    if (!Array.isArray(freshSongs) || !freshSongs.length) return;
+    const byId = new Map(freshSongs.map((s) => [Number(s.id), s]));
+    let changed = false;
+
+    const mergeList = (list) =>
+      list.map((item) => {
+        const fresh = byId.get(Number(item?.id));
+        if (!fresh) return item;
+        if (
+          item.title !== fresh.title ||
+          item.artist !== fresh.artist ||
+          item.cover_url !== fresh.cover_url ||
+          item.song_cover_url !== fresh.song_cover_url ||
+          item.has_custom_cover !== fresh.has_custom_cover ||
+          item.album_id !== fresh.album_id ||
+          item.album_title !== fresh.album_title ||
+          item.duration !== fresh.duration
+        ) {
+          changed = true;
+          return { ...item, ...fresh };
+        }
+        return item;
+      });
+
+    this.queue = mergeList(this.queue);
+    this.originalQueue = mergeList(this.originalQueue);
+    const nextRecent = mergeList(this.recentSongs);
+
+    if (changed) {
+      this.recentSongs = nextRecent;
+      this._renderCurrentTrack();
+      this._persistState();
+      this._persistRecentSongs();
+      this.onStateChange();
+    }
+  }
+
   /** Khoi phuc hang doi, bai dang nghe, thoi gian, am luong tu localStorage */
   _restoreState() {
     try {
       const saved = JSON.parse(localStorage.getItem(PLAYER_STATE_KEY) || "null");
-      if (!saved) return;
-      this.queue = Array.isArray(saved.queue) ? saved.queue : [];
-      this.originalQueue = Array.isArray(saved.originalQueue)
-        ? saved.originalQueue
-        : [...this.queue];
-      this.contextMeta = saved.contextMeta || { albumId: null, title: "", artist: "" };
-      this.currentIndex = Number.isInteger(saved.currentIndex) ? saved.currentIndex : -1;
-      this.shuffle = Boolean(saved.shuffle);
-      this.repeatMode = ["off", "all", "one"].includes(saved.repeatMode) ? saved.repeatMode : "off";
-      this.volume = typeof saved.volume === "number" ? saved.volume : 0.85;
-      this._pendingRestoreTime = Number(saved.currentTime) || 0;
+      if (saved) {
+        this.queue = Array.isArray(saved.queue) ? saved.queue : [];
+        this.originalQueue = Array.isArray(saved.originalQueue)
+          ? saved.originalQueue
+          : [...this.queue];
+        this.contextMeta = saved.contextMeta || { albumId: null, title: "", artist: "" };
+        this.currentIndex = Number.isInteger(saved.currentIndex) ? saved.currentIndex : -1;
+        this.shuffle = Boolean(saved.shuffle);
+        this.repeatMode = ["off", "all", "one"].includes(saved.repeatMode) ? saved.repeatMode : "off";
+        this.volume = typeof saved.volume === "number" ? saved.volume : 0.85;
+        this._pendingRestoreTime = Number(saved.currentTime) || 0;
+      }
     } catch {
       // Bo qua neu du lieu luu bi hong
     }
@@ -77,6 +142,75 @@ export class MusicPlayer {
     if (song && song.stream_url) {
       this.audio.src = withMediaAuth(song.stream_url);
     }
+
+    this._restoreRecentSongs();
+  }
+
+  /** Khoi phuc lich su bai hat da nghe gan day tu localStorage */
+  _restoreRecentSongs() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(RECENT_SONGS_KEY);
+    } catch {
+      this.recentSongs = [];
+      return;
+    }
+
+    if (raw === null) {
+      // Lan dau cap nhat: neu truoc do da co bai dang phat trong lpm_player_state thi khoi tao tu bai do
+      const current = this.getCurrentSong();
+      if (current && Number.isFinite(Number(current.id))) {
+        this.recentSongs = [{ ...current }];
+        this._persistRecentSongs();
+      } else {
+        this.recentSongs = [];
+      }
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        this.recentSongs = [];
+        return;
+      }
+      const seen = new Set();
+      const cleaned = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const id = Number(item.id);
+        if (!Number.isFinite(id) || seen.has(id)) continue;
+        seen.add(id);
+        cleaned.push(item);
+        if (cleaned.length >= MAX_RECENT_HISTORY) break;
+      }
+      this.recentSongs = cleaned;
+    } catch {
+      this.recentSongs = [];
+    }
+  }
+
+  /** Luu lich su bai hat da nghe gan day xuong localStorage */
+  _persistRecentSongs() {
+    try {
+      localStorage.setItem(
+        RECENT_SONGS_KEY,
+        JSON.stringify(this.recentSongs.slice(0, MAX_RECENT_HISTORY))
+      );
+    } catch {
+      // Bo qua neu trinh duyet chan localStorage
+    }
+  }
+
+  /** Ghi nhan 1 bai hat vua duoc phat len dau lich su nghe gan day */
+  _recordRecentSong(song) {
+    if (!song || typeof song !== "object") return;
+    const id = Number(song.id);
+    if (!Number.isFinite(id)) return;
+    const nextEntry = { ...song };
+    const filtered = this.recentSongs.filter((item) => Number(item.id) !== id);
+    this.recentSongs = [nextEntry, ...filtered].slice(0, MAX_RECENT_HISTORY);
+    this._persistRecentSongs();
   }
 
   /** Luu trang thai hien tai xuong localStorage de giu nguyen khi chuyen trang / reload */
@@ -207,7 +341,12 @@ export class MusicPlayer {
     });
 
     this.audio.addEventListener("play", () => {
+      this.analyser.ensureConnected();
       this.isPlaying = true;
+      const current = this.getCurrentSong();
+      if (current) {
+        this._recordRecentSong(current);
+      }
       this._syncPlayButton();
       this.onStateChange();
     });
@@ -457,6 +596,7 @@ export class MusicPlayer {
       return;
     }
     if (this.audio.paused) {
+      this.analyser.ensureConnected();
       this.audio.play().catch(() => showToast("Không thể phát bài hát này", true));
     } else {
       this.audio.pause();
@@ -525,10 +665,17 @@ export class MusicPlayer {
     if (!song) return;
     this._pendingRestoreTime = 0;
     this.audio.src = withMediaAuth(song.stream_url);
+    this._recordRecentSong(song);
     this._renderCurrentTrack();
     this._persistState();
+    this.analyser.ensureConnected();
     this.audio.play().catch(() => {});
     this.onStateChange();
+  }
+
+  /** Tra ve chi so am thanh thoi gian thuc (bass/mid/high/energy/beat) cho visualizer */
+  getAudioMetrics() {
+    return this.analyser.sample(this.isPlaying);
   }
 
   /** Cap nhat anh bia, ten bai hat, nghe si tren thanh player */

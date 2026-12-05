@@ -9,9 +9,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="stylesheet" href="/css/style.css?v=5" />
+  <link rel="stylesheet" href="/css/AccordionGallery.css" />
 </head>
 <body>
+  <!-- ================= STARTUP SPLASH LOGO (MUSIC BOX) ================= -->
+  <div class="startup-splash" id="startupSplash" role="status" aria-label="Music Box">
+    <div class="startup-splash-stage" id="startupSplashStage">
+      <span class="startup-splash-fallback" id="startupSplashFallback">Music Box</span>
+    </div>
+  </div>
+
   <!-- ================= HEADER ================= -->
   <header class="app-header">
     <!-- Logo ung dung (click de quay ve trang chu ma khong dung nhac) -->
@@ -56,20 +64,17 @@
         <div id="albumCarouselMount"></div>
       </section>
 
-      <!-- Thanh trang thai khi dang loc theo 1 album cu the -->
-      <div id="selectedAlbumBanner" class="album-banner hidden"></div>
-
       <!-- Khu vuc Danh sach bai hat -->
       <section class="section-block" id="songSection">
         <div class="section-header">
-          <h2 class="section-title" id="songSectionTitle">Nhạc Đề Xuất</h2>
+          <h2 class="section-title" id="songSectionTitle">Nghe Gần Đây</h2>
           <span class="section-meta" id="songCountLabel"></span>
         </div>
         <div id="songListMount" class="song-list"></div>
       </section>
     </main>
 
-    <!-- Admin Panel ben phai (chi hien thi khi Admin dang nhap va bat panel) -->
+    <!-- Admin Panel lep vao goc phai man hinh (chi hien thi khi Admin dang nhap va bat panel) -->
     <aside class="admin-panel hidden" id="adminPanel" aria-label="Admin Panel">
       <div class="admin-panel-header" id="adminPanelHeader">
         <div class="admin-panel-title">
@@ -77,18 +82,19 @@
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
           </svg>
           <span>Admin Panel</span>
+          <span class="admin-collapsed-badge hidden" id="adminCollapsedBadge" aria-label="Đang chờ duyệt"></span>
         </div>
         <div class="admin-panel-header-actions">
           <button
             type="button"
             class="icon-btn admin-collapse-btn"
             id="collapseAdminPanelBtn"
-            title="Thu gọn Admin Panel"
-            aria-label="Thu gọn Admin Panel"
+            title="Thu gọn vào góc phải"
+            aria-label="Thu gọn Admin Panel vào góc phải"
             aria-expanded="true"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="18 15 12 9 6 15"></polyline>
+              <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
           </button>
           <button type="button" class="icon-btn" id="closeAdminPanelBtn" title="Đóng Admin Panel" aria-label="Đóng Admin Panel">&times;</button>
@@ -131,7 +137,9 @@
   <!-- Banner cau thoai chao khi mo Music -->
   <div class="greeting-banner hidden" id="greetingBanner" role="status" aria-live="polite"></div>
 
+  <!-- Thu vien GSAP phuc vu hieu ung AccordionGallery -->
+  <script src="/js/lib/gsap.min.js"></script>
   <!-- Khoi chay ung dung bang ES Modules (khong can bundler) -->
-  <script type="module" src="/js/app.js?v=2"></script>
+  <script type="module" src="/js/app.js?v=6"></script>
 </body>
 </html>

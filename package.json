@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare:vendor": "node scripts/build-vendor.mjs",
     "prepare:assets": "node scripts/prepare-assets.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "npm run prepare:assets && cf build",
-    "dev": "npm run prepare:assets && cf dev",
-    "deploy": "npm run prepare:assets && cf deploy",
-    "deploy:dry-run": "npm run prepare:assets && cf deploy --dry-run",
+    "build": "npm run prepare:vendor && npm run prepare:assets && cf build",
+    "dev": "npm run prepare:vendor && npm run prepare:assets && cf dev",
+    "deploy": "npm run prepare:vendor && npm run prepare:assets && cf deploy",
+    "deploy:dry-run": "npm run prepare:vendor && npm run prepare:assets && cf deploy --dry-run",
     "test:worker": "node --test tests/worker.test.mjs"
   },
   "devDependencies": {
@@ -17,5 +18,9 @@
     "cf": "^1.0.0-rc.7",
     "typescript": "^5.9.3",
     "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "ogl": "^1.0.11"
   }
 }

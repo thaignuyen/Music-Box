@@ -1,0 +1,398 @@
+/* ==========================================================
+   AccordionGallery (React Bits port for Vanilla JS + GSAP)
+   - Hieu ung accordion 3D tilt, parallax, grayscale -> color,
+     stagger caption chi kich hoat khi tuong tac voi album Remix.
+   - Cac album khac giu trang thai tinh phang, deu nhau va day du mau sac.
+   ========================================================== */
+
+.accordion-gallery {
+  --ag-accent: #ffffff;
+  --ag-overlay: #060010;
+  --ag-text: #ffffff;
+  --ag-gap: 10px;
+  --ag-radius: 16px;
+  --ag-media-size: 320px;
+  --ag-static-media-size: 320px;
+
+  display: flex;
+  flex-direction: row;
+  gap: var(--ag-gap);
+  width: 100%;
+  max-width: 100%;
+  perspective: 1400px;
+  perspective-origin: 50% 50%;
+}
+
+.accordion-gallery--vertical {
+  flex-direction: column;
+}
+
+.ag-panel {
+  --ag-dim: 0;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--ag-radius);
+  cursor: pointer;
+  display: block;
+  text-decoration: none;
+  outline: none;
+  transform-style: preserve-3d;
+  transform-origin: center center;
+  background: #0a0713;
+  box-shadow: 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+  will-change: flex-grow, transform;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.ag-panel:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--ag-accent),
+    0 10px 30px -18px rgba(0, 0, 0, 0.8);
+}
+
+.ag-panel--selected {
+  box-shadow:
+    0 0 0 1.5px rgba(255, 255, 255, 0.85),
+    0 14px 34px -16px rgba(0, 0, 0, 0.9);
+}
+
+/* Vien nhe khi hover album thuong (khong kich hoat animation accordion) */
+.accordion-gallery--calm .ag-panel--static:hover:not(.ag-panel--selected) {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.28),
+    0 12px 30px -16px rgba(0, 0, 0, 0.85);
+}
+
+.ag-panel__frame {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.ag-panel__media {
+  --ag-gray: 0;
+  --ag-dim: 0;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--ag-media-size);
+  height: 100%;
+  filter: grayscale(var(--ag-gray));
+  will-change: transform, filter;
+}
+
+/* Album khong gian no giu khung media vua van voi o deu nhau (tranh zoom qua sat) */
+.ag-panel--static .ag-panel__media {
+  width: var(--ag-static-media-size);
+}
+
+.accordion-gallery--vertical .ag-panel__media {
+  width: 100%;
+  height: var(--ag-media-size);
+}
+
+.accordion-gallery--vertical .ag-panel--static .ag-panel__media {
+  height: var(--ag-static-media-size);
+}
+
+.ag-panel__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 25%;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.ag-panel__placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.08), transparent 55%),
+    linear-gradient(145deg, #1a1a1f 0%, #0d0d12 100%);
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.ag-panel__placeholder svg {
+  width: 44px;
+  height: 44px;
+}
+
+.ag-panel__overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, transparent 42%, color-mix(in srgb, var(--ag-overlay) 82%, transparent) 100%),
+    color-mix(in srgb, var(--ag-overlay) calc(var(--ag-dim, 0) * 100%), transparent);
+}
+
+/* Badges o goc tren ben trai (Rieng tu / Dang xem) */
+.ag-panel__badges {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ag-panel__badge {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(10, 10, 14, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.88);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.accordion-gallery--calm .ag-panel__badge,
+.ag-panel--active .ag-panel__badge,
+.ag-panel--selected .ag-panel__badge--selected {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ag-panel__badge--selected {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.92);
+  color: #000000;
+}
+
+/* Caption & Play action o day panel */
+.ag-panel__label {
+  position: absolute;
+  left: 20px;
+  bottom: 18px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ag-panel__bar {
+  flex: 0 0 auto;
+  width: 3px;
+  height: 34px;
+  border-radius: 3px;
+  background: var(--ag-accent);
+  opacity: 0;
+  box-shadow: none;
+  transition: box-shadow 0.3s ease;
+}
+
+.ag-panel--active .ag-panel__bar {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ag-accent) 60%, transparent);
+}
+
+.ag-panel__text-group {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+}
+
+.ag-panel__text {
+  color: var(--ag-text);
+  font-family: inherit;
+  font-weight: 600;
+  font-size: clamp(1rem, 1.45vw, 1.4rem);
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+}
+
+.ag-panel__meta {
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+}
+
+.ag-panel__play {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--ag-accent);
+  color: #000000;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+}
+
+/* Khi o trang thai binh thuong, nut Play chi hien nhe khi hover/focus vao panel do */
+.accordion-gallery--calm .ag-panel:hover .ag-panel__play,
+.accordion-gallery--calm .ag-panel:focus-visible .ag-panel__play,
+.accordion-gallery--calm .ag-panel:focus-within .ag-panel__play,
+.accordion-gallery--calm .ag-panel--selected .ag-panel__play {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ag-panel--active .ag-panel__play {
+  pointer-events: auto;
+}
+
+.ag-panel__play:hover {
+  background-color: #e6e6e6;
+  transform: scale(1.08);
+}
+
+.ag-panel__play:active {
+  transform: scale(0.96);
+}
+
+/* Shell dieu huong xung quanh AccordionGallery (mui ten + cham chi bao) */
+.ag-shell {
+  position: relative;
+}
+
+.ag-nav-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(14, 14, 18, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  transition: opacity 0.2s ease, background 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
+.ag-shell:hover .ag-nav-btn {
+  opacity: 1;
+}
+
+.ag-nav-btn:hover {
+  background: rgba(34, 34, 40, 0.95);
+  border-color: rgba(255, 255, 255, 0.42);
+  transform: translateY(-50%) scale(1.07);
+}
+
+.ag-nav-btn:active {
+  transform: translateY(-50%) scale(0.96);
+}
+
+.ag-nav-btn.prev {
+  left: -14px;
+}
+
+.ag-nav-btn.next {
+  right: -14px;
+}
+
+.ag-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.ag-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #3a3a3a;
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+}
+
+.ag-dot:hover {
+  background: #6c6c6c;
+}
+
+.ag-dot.active {
+  width: 24px;
+  background: #ffffff;
+}
+
+.ag-dot.selected:not(.active) {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+@media (max-width: 768px) {
+  .ag-nav-btn {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .accordion-gallery {
+    flex-direction: column;
+    perspective: none;
+    height: auto !important;
+  }
+  .ag-panel {
+    min-height: 120px;
+    transform: none !important;
+    transition: min-height 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .accordion-gallery--engaged .ag-panel:not(.ag-panel--active) {
+    min-height: 76px;
+  }
+  .ag-panel--active {
+    min-height: 220px;
+  }
+  .accordion-gallery .ag-panel__media {
+    width: 100%;
+    height: 100%;
+    min-height: 220px;
+  }
+  .ag-panel__label {
+    left: 16px;
+    right: 16px;
+    bottom: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-panel,
+  .ag-panel__media {
+    will-change: auto;
+  }
+}

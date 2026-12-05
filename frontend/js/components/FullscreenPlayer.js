@@ -12,6 +12,8 @@
 import { withMediaAuth } from "../api.js";
 import { escapeHtml, formatTime, ICONS, showToast } from "../utils.js";
 import { createAudioProgressBar } from "./AudioProgressBar.js";
+import { CrystalizedBall } from "./CrystalizedBall.js";
+import { HoloCard } from "./HoloCard.js";
 import { createVolumeControl } from "./VolumeControl.js";
 
 export class FullscreenPlayer {
@@ -22,7 +24,9 @@ export class FullscreenPlayer {
     this.pickMode = false;
     this.pickedIndices = [];
     this.dragSourceIdx = null;
-    this._lastSongId = null;
+    this._lastCoverKey = null;
+    this.holoCard = null;
+    this.crystalBall = null;
 
     this._renderShell();
     this._bindGlobalKeys();
@@ -46,8 +50,11 @@ export class FullscreenPlayer {
           </div>
 
           <div class="fs-center">
-            <div class="fs-artwork-box" id="fsArtworkBox">
-              <div class="cover-placeholder">${ICONS.music}</div>
+            <div class="fs-artwork-stage">
+              <div class="fs-visualizer-layer" id="fsVisualizerMount" aria-hidden="true"></div>
+              <div class="fs-artwork-box" id="fsArtworkBox">
+                <div class="cover-placeholder">${ICONS.music}</div>
+              </div>
             </div>
             <div class="fs-track-meta">
               <h1 class="fs-title" id="fsTitle">Chưa chọn bài hát</h1>
@@ -123,6 +130,7 @@ export class FullscreenPlayer {
     // Tham chieu DOM
     this.elAmbientBg = this.mountEl.querySelector("#fsAmbientBg");
     this.elContextPill = this.mountEl.querySelector("#fsContextPill");
+    this.elVisualizer = this.mountEl.querySelector("#fsVisualizerMount");
     this.elArtwork = this.mountEl.querySelector("#fsArtworkBox");
     this.elTitle = this.mountEl.querySelector("#fsTitle");
     this.elArtist = this.mountEl.querySelector("#fsArtist");
@@ -224,12 +232,80 @@ export class FullscreenPlayer {
     });
   }
 
+  _ensureVisualizer() {
+    if (this.crystalBall || !this.elVisualizer) return;
+    this.crystalBall = new CrystalizedBall(this.elVisualizer, {
+      preset: "plasma",
+      color: "#F25BD0",
+      size: 0.7,
+      crackle: 0.85,
+      fill: 0.5,
+      interactive: true,
+      hoverStrength: 0.7,
+      intro: true,
+      paused: false,
+      getAudio: () => this.player.getAudioMetrics(),
+      onAudioSample: (metrics) => {
+        if (this.holoCard) {
+          this.holoCard.setAudioPulse(metrics.beatPulse * 0.75 + metrics.bass * 0.35);
+        }
+      },
+    });
+  }
+
+  _setArtworkCover(coverSrc, altText) {
+    if (!coverSrc) {
+      if (this.holoCard) {
+        this.holoCard.destroy();
+        this.holoCard = null;
+      }
+      this.elArtwork.classList.remove("has-holo");
+      this.elArtwork.innerHTML = `<div class="cover-placeholder">${ICONS.music}</div>`;
+      return;
+    }
+
+    if (!this.holoCard) {
+      this.elArtwork.innerHTML = "";
+      this.elArtwork.classList.add("has-holo");
+      this.holoCard = new HoloCard(this.elArtwork, {
+        image: coverSrc,
+        alt: altText,
+        preset: "glitter",
+        intensity: 0.65,
+        scale: 1.05,
+        edgeSparkle: 0.8,
+        frame: 3.5,
+        glare: 0.5,
+        foilColor: "#e2e6ec",
+        width: "100%",
+        radius: 18,
+        tiltMax: 14,
+        hoverScale: 1.04,
+        idle: true,
+        shadow: true,
+        aspectRatio: 1,
+        className: "fs-holo-card",
+      });
+    } else {
+      this.elArtwork.classList.add("has-holo");
+      this.holoCard.setImage(coverSrc, altText);
+    }
+  }
+
   setVisible(open) {
     this.mountEl.classList.toggle("hidden", !open);
     if (open) {
+      this._ensureVisualizer();
+      this.crystalBall?.setPaused(false);
+      this.holoCard?.setPaused(false);
       this.syncAll();
+      requestAnimationFrame(() => {
+        this.crystalBall?.resize();
+      });
       this._scrollActiveIntoView();
     } else {
+      this.crystalBall?.setPaused(true);
+      this.holoCard?.setPaused(true);
       this.pickMode = false;
       this.pickedIndices = [];
     }
@@ -248,23 +324,22 @@ export class FullscreenPlayer {
 
     if (!song) {
       this.elAmbientBg.style.backgroundImage = "";
-      this.elArtwork.innerHTML = `<div class="cover-placeholder">${ICONS.music}</div>`;
+      this._setArtworkCover("", "");
       this.elArtwork.classList.remove("is-playing");
       this.elTitle.textContent = "Chưa chọn bài hát";
       this.elArtist.textContent = "Chọn một bài hát để bắt đầu nghe";
       this.elBadges.innerHTML = "";
       this.elContextPill.textContent = "Đang phát nhạc";
-      this._lastSongId = null;
+      this._lastCoverKey = null;
       return;
     }
 
     const coverSrc = song.cover_url ? withMediaAuth(song.cover_url) : "";
-    if (this._lastSongId !== song.id) {
-      this._lastSongId = song.id;
+    const coverKey = `${song.id}|${coverSrc}`;
+    if (this._lastCoverKey !== coverKey) {
+      this._lastCoverKey = coverKey;
       this.elAmbientBg.style.backgroundImage = coverSrc ? `url("${coverSrc.replace(/"/g, '\\"')}")` : "";
-      this.elArtwork.innerHTML = coverSrc
-        ? `<img src="${escapeHtml(coverSrc)}" alt="${escapeHtml(song.title)}" />`
-        : `<div class="cover-placeholder">${ICONS.music}</div>`;
+      this._setArtworkCover(coverSrc, song.title);
     }
     this.elArtwork.classList.toggle("is-playing", this.player.isPlaying);
 

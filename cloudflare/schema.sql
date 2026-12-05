@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS songs (
     title TEXT NOT NULL,
     artist TEXT NOT NULL,
     file_path TEXT NOT NULL,
+    cover_path TEXT DEFAULT NULL,
+    cover_updated_at TEXT DEFAULT NULL,
     duration INTEGER NOT NULL DEFAULT 0,
     file_format TEXT NOT NULL,
     file_size INTEGER NOT NULL DEFAULT 0,
@@ -78,6 +80,45 @@ CREATE TABLE IF NOT EXISTS media_chunks (
     data BLOB NOT NULL,
     PRIMARY KEY (storage_key, chunk_index),
     FOREIGN KEY (storage_key) REFERENCES media_objects(storage_key) ON DELETE CASCADE
+);
+
+-- 7. Bang theo doi dung luong R2 & han muc mien phi 0d (chong phat sinh chi phi)
+CREATE TABLE IF NOT EXISTS r2_objects_ledger (
+    storage_key TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_monthly (
+    month_key TEXT PRIMARY KEY,
+    r2_class_a INTEGER NOT NULL DEFAULT 0,
+    r2_class_b INTEGER NOT NULL DEFAULT 0,
+    r2_egress_bytes INTEGER NOT NULL DEFAULT 0,
+    worker_requests INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_daily (
+    day_key TEXT PRIMARY KEY,
+    worker_requests INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS multipart_uploads (
+    upload_id TEXT PRIMARY KEY,
+    storage_key TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    expected_size INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album_id INTEGER DEFAULT NULL,
+    duration INTEGER NOT NULL DEFAULT 0,
+    is_public INTEGER NOT NULL DEFAULT 1,
+    parts_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
 );
 
 -- Chi muc tang toc tim kiem va loc du lieu public / phe duyet

@@ -656,18 +656,18 @@ def test_url_import_downloads_uploads_and_permanently_deletes_temp(test_env, tmp
         song = status_data["song"]
         assert song["title"] == "Imported From URL"
         assert song["duration"] == 1
-        # File WAV tai tu link phai duoc tu dong convert sang MP3 cho nhe hon
-        assert song["file_format"] == "MP3"
+        # File WAV tai tu link phai duoc tu dong convert sang M4A (AAC / mp4a) cho nhe hon
+        assert song["file_format"] == "M4A"
         assert song["file_size"] < len(wav_bytes)
 
         # Xac minh thu muc tam local KHONG CON file nao sot lai (da xoa vinh vien)
         assert not (temp_root / job_id).exists()
         assert list(temp_root.rglob("*")) == []
 
-        # Xac minh bai hat MP3 vua convert stream duoc bang HTTP Range 206
+        # Xac minh bai hat M4A vua convert stream duoc bang HTTP Range 206
         r_stream = client.get(f"/api/stream/{song['id']}", headers={"Range": "bytes=0-511"})
         assert r_stream.status_code == 206
-        assert r_stream.headers["content-type"] == "audio/mpeg"
+        assert r_stream.headers["content-type"] == "audio/mp4"
         assert len(r_stream.content) == 512
 
         # 4. File gia mao -> bao loi stage='error' NHUNG file tam local van phai bi xoa sach
@@ -983,6 +983,398 @@ def test_greeting_settings_toggle_and_voice_import_workflow(test_env):
     assert del_voice.json()["greeting"]["has_voice_file"] is False
     assert del_voice.json()["greeting"]["voice_mode"] == "tts"
     assert client.get("/api/media/greeting-voice").status_code == 404
+
+
+# ==========================================================
+# 6. TEST CAU HINH COOKIES YT-DLP & XU LY LOI ANTI-BOT YOUTUBE
+# ==========================================================
+
+def test_ytdlp_cookies_config_and_resolution(tmp_path, monkeypatch):
+    """Kiem tra doc bien moi truong cookies, phan tich browser spec, uu tien file va xu ly loi yt-dlp."""
+    from backend.config import ROOT_DIR, load_settings
+    import backend.url_importer as importer_mod
+
+    # 1. load_settings() chuan hoa duong dan tuong doi YTDLP_COOKIES_FILE & YTDLP_COOKIES_FROM_BROWSER
+    monkeypatch.setenv("YTDLP_COOKIES_FILE", "./data/custom_cookies.txt")
+    monkeypatch.setenv("YTDLP_COOKIES_FROM_BROWSER", "chrome:Default")
+    loaded = load_settings()
+    assert loaded.ytdlp_cookies_file == (ROOT_DIR / "data" / "custom_cookies.txt").resolve()
+    assert loaded.ytdlp_cookies_from_browser == "chrome:Default"
+
+    # 2. Phan tich cu phap BROWSER[+KEYRING][:PROFILE][::CONTAINER]
+    assert importer_mod._parse_cookies_from_browser("") is None
+    assert importer_mod._parse_cookies_from_browser("firefox") == ("firefox", None, None, None)
+    assert importer_mod._parse_cookies_from_browser("chrome:Default") == ("chrome", "Default", None, None)
+    assert importer_mod._parse_cookies_from_browser("chrome+basictext:Profile 1") == (
+        "chrome",
+        "Profile 1",
+        "BASICTEXT",
+        None,
+    )
+    assert importer_mod._parse_cookies_from_browser("firefox:default-release::Personal") == (
+        "firefox",
+        "default-release",
+        None,
+        "Personal",
+    )
+    with pytest.raises(ValueError, match="không được yt-dlp hỗ trợ"):
+        importer_mod._parse_cookies_from_browser("unknownbrowser")
+
+    # 3. Nhan dien URL nen tang web (bo qua GET an danh thua truoc yt-dlp)
+    assert importer_mod._is_ytdlp_platform_url("https://www.youtube.com/watch?v=G3QhvHy8ToU") is True
+    assert importer_mod._is_ytdlp_platform_url("https://youtu.be/G3QhvHy8ToU") is True
+    assert importer_mod._is_ytdlp_platform_url("https://music.youtube.com/watch?v=G3QhvHy8ToU") is True
+    assert importer_mod._is_ytdlp_platform_url("https://cdn.example.com/audio/song.mp3") is False
+
+    # 4. Uu tien file cookies (ho tro ca dong #HttpOnly_), sao chep tam vao job_dir
+    src_cookies = tmp_path / "youtube_cookies.txt"
+    src_cookies.write_text(
+        "# Netscape HTTP Cookie File\n"
+        "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tdummy_value\n",
+        encoding="utf-8",
+    )
+    job_dir = tmp_path / "job1"
+    job_dir.mkdir()
+
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", src_cookies)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "firefox")
+    monkeypatch.setattr(importer_mod, "DEFAULT_COOKIES_FILE", tmp_path / "missing_default.txt")
+
+    opts, mode = importer_mod._resolve_ytdlp_cookie_opts(job_dir)
+    assert mode == "file"
+    assert opts["cookiefile"] == str(job_dir / "cookies.txt")
+    assert (job_dir / "cookies.txt").read_bytes() == src_cookies.read_bytes()
+
+    # 5. Neu file chi chua comment (chua co cookie) -> tu dong fallback sang browser
+    empty_cookies = tmp_path / "comment_only.txt"
+    empty_cookies.write_text("# Netscape HTTP Cookie File\n# empty\n", encoding="utf-8")
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", empty_cookies)
+    opts2, mode2 = importer_mod._resolve_ytdlp_cookie_opts(job_dir)
+    assert mode2 == "browser"
+    assert opts2["cookiesfrombrowser"] == ("firefox", None, None, None)
+
+    # 6. Khong cau hinh trong .env nhung co file mac dinh data/youtube_cookies.txt -> tu dong nhan
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", None)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "")
+    monkeypatch.setattr(importer_mod, "DEFAULT_COOKIES_FILE", src_cookies)
+    job_dir2 = tmp_path / "job2"
+    job_dir2.mkdir()
+    opts3, mode3 = importer_mod._resolve_ytdlp_cookie_opts(job_dir2)
+    assert mode3 == "file"
+    assert opts3["cookiefile"] == str(job_dir2 / "cookies.txt")
+
+
+def test_download_with_ytdlp_passes_cookies_and_formats_bot_errors(tmp_path, monkeypatch):
+    """Kiem tra _download_with_ytdlp truyen dung cookiefile/cookiesfrombrowser va bao loi ro rang."""
+    from pathlib import Path
+    import yt_dlp
+    import backend.url_importer as importer_mod
+
+    src_cookies = tmp_path / "youtube_cookies.txt"
+    src_cookies.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tdummy_sid\n",
+        encoding="utf-8",
+    )
+
+    captured_opts: list[dict] = []
+    wav_bytes = make_valid_wav(duration_sec=1)
+
+    class _FakeYdlSuccess:
+        def __init__(self, opts):
+            captured_opts.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            assert download is True
+            out_dir = Path(captured_opts[-1]["outtmpl"]).parent
+            out_file = out_dir / "track.wav"
+            out_file.write_bytes(wav_bytes)
+            return {"title": "Test YouTube Song", "uploader": "Test Channel"}
+
+    monkeypatch.setattr(importer_mod, "_get_ffmpeg_path", lambda: None)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", src_cookies)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "")
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYdlSuccess)
+
+    job_dir = tmp_path / "job_ok"
+    job_dir.mkdir()
+    temp_file, title, artist, mime = importer_mod._download_with_ytdlp(
+        "https://www.youtube.com/watch?v=G3QhvHy8ToU",
+        job_dir,
+        lambda _p, _m: None,
+    )
+    assert temp_file.name == "track.wav"
+    assert title == "Test YouTube Song"
+    assert artist == "Test Channel"
+    assert mime == "audio/wav"
+    assert captured_opts[-1]["cookiefile"] == str(job_dir / "cookies.txt")
+
+    # Kiem tra thong bao loi huong dan khi bi YouTube chan bot (khong co cookies vs co cookies het han)
+    class _FakeYdlBotErr:
+        def __init__(self, opts):
+            captured_opts.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            raise RuntimeError("ERROR: [youtube] G3QhvHy8ToU: Sign in to confirm you’re not a bot.")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYdlBotErr)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", tmp_path / "not_found.txt")
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "")
+    monkeypatch.setattr(importer_mod, "DEFAULT_COOKIES_FILE", tmp_path / "not_found_default.txt")
+
+    with pytest.raises(RuntimeError, match="Chưa có cookies YouTube hợp lệ"):
+        importer_mod._download_with_ytdlp("https://www.youtube.com/watch?v=G3QhvHy8ToU", job_dir, lambda _p, _m: None)
+
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "edge")
+    with pytest.raises(RuntimeError, match="hết hạn hoặc bị YouTube từ chối"):
+        importer_mod._download_with_ytdlp("https://www.youtube.com/watch?v=G3QhvHy8ToU", job_dir, lambda _p, _m: None)
+    assert captured_opts[-1]["cookiesfrombrowser"] == ("edge", None, None, None)
+
+    # Kiem tra thong bao loi khi Chrome/Edge tren Windows khoa cookie DB
+    class _FakeYdlDbLocked:
+        def __init__(self, opts):
+            captured_opts.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            raise RuntimeError("Could not copy Chrome cookie database")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYdlDbLocked)
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "chrome")
+    with pytest.raises(RuntimeError, match="Chrome/Edge đang mở thường khóa"):
+        importer_mod._download_with_ytdlp("https://www.youtube.com/watch?v=G3QhvHy8ToU", job_dir, lambda _p, _m: None)
+
+
+def test_ytdlp_prefers_m4a_and_convert_to_m4a(tmp_path, monkeypatch):
+    """Kiem tra _download_with_ytdlp cau hinh uu tien M4A/AAC (mp4a) 128k + faststart va _convert_to_m4a."""
+    from pathlib import Path
+    import yt_dlp
+    import backend.url_importer as importer_mod
+
+    captured_opts: list[dict] = []
+    wav_bytes = make_valid_wav(duration_sec=1)
+
+    # Tao 1 file M4A hop le bang _convert_to_m4a tu WAV mau
+    conv_dir = tmp_path / "conv"
+    conv_dir.mkdir()
+    src_wav = conv_dir / "sample.wav"
+    src_wav.write_bytes(wav_bytes)
+    m4a_path, m4a_mime = importer_mod._convert_to_m4a(src_wav, conv_dir, lambda _p, _m: None)
+    assert m4a_path.suffix == ".m4a"
+    assert m4a_mime == "audio/mp4"
+    assert not src_wav.exists()
+    m4a_bytes = m4a_path.read_bytes()
+    assert m4a_bytes[4:8] == b"ftyp"
+    assert m4a_bytes.find(b"moov") < m4a_bytes.find(b"mdat")
+
+    # File da la .m4a -> giu nguyen khong nen lai
+    same_path, same_mime = importer_mod._convert_to_m4a(m4a_path, conv_dir, lambda _p, _m: None)
+    assert same_path == m4a_path
+    assert same_mime == "audio/mp4"
+
+    # Khi co ffmpeg -> yt-dlp uu tien luong M4A/AAC (mp4a) va cau hinh FFmpegExtractAudio sang m4a 128k + faststart
+    class _FakeYdlWithFfmpeg:
+        def __init__(self, opts):
+            captured_opts.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            assert download is True
+            out_dir = Path(captured_opts[-1]["outtmpl"]).parent
+            out_file = out_dir / "track.m4a"
+            out_file.write_bytes(m4a_bytes)
+            return {"title": "Native M4A Song", "artist": "M4A Artist"}
+
+    monkeypatch.setattr(importer_mod, "_get_ffmpeg_path", lambda: "/fake/ffmpeg")
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_file", tmp_path / "none.txt")
+    monkeypatch.setattr(importer_mod.settings, "ytdlp_cookies_from_browser", "")
+    monkeypatch.setattr(importer_mod, "DEFAULT_COOKIES_FILE", tmp_path / "none_default.txt")
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYdlWithFfmpeg)
+
+    job_dir = tmp_path / "job_m4a"
+    job_dir.mkdir()
+    temp_file, title, artist, mime = importer_mod._download_with_ytdlp(
+        "https://www.youtube.com/watch?v=G3QhvHy8ToU",
+        job_dir,
+        lambda _p, _m: None,
+    )
+    assert temp_file.name == "track.m4a"
+    assert title == "Native M4A Song"
+    assert artist == "M4A Artist"
+    assert mime == "audio/mp4"
+
+    opts = captured_opts[-1]
+    assert opts["format"].startswith("bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=m4a]/")
+    assert opts["postprocessors"] == [
+        {
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "m4a",
+            "preferredquality": "128",
+        }
+    ]
+    assert opts["postprocessor_args"] == {"extractaudio": ["-movflags", "+faststart"]}
+
+
+# ==========================================================
+# 7. TEST ANH PNG RIENG CHO TUNG BAI HAT (SONG PNG COVER)
+# ==========================================================
+
+def test_song_png_cover_upload_priority_privacy_and_cleanup(test_env):
+    """Kiem tra tron luong anh PNG rieng cho bai hat: validate PNG, uu tien hon album, bao ve private va don rac."""
+    client, _, test_db, test_storage = test_env
+    admin_token, user_token = _bootstrap_admin_and_user(client)
+    admin_h = {"Authorization": f"Bearer {admin_token}"}
+    user_h = {"Authorization": f"Bearer {user_token}"}
+
+    # Tao album public co anh bia rieng
+    album = client.post(
+        "/api/albums",
+        json={"title": "Cover Test Album", "artist": "Artist", "is_public": True},
+        headers=admin_h,
+    ).json()["album"]
+    alb_cov_res = client.post(
+        f"/api/albums/{album['id']}/cover",
+        files={"file": ("album.png", make_valid_png(), "image/png")},
+        headers=admin_h,
+    )
+    assert alb_cov_res.status_code == 200
+    album_cover_url = alb_cov_res.json()["album"]["cover_url"]
+
+    # Tao 1 bai public trong album va 1 bai private
+    wav_bytes = make_valid_wav(duration_sec=1)
+    pub_song = client.post(
+        "/api/songs/upload",
+        data={"title": "PNG Track", "artist": "Singer", "album_id": str(album["id"]), "is_public": "true"},
+        files={"file": ("png_track.wav", wav_bytes, "audio/wav")},
+        headers=admin_h,
+    ).json()["song"]
+    priv_song = client.post(
+        "/api/songs/upload",
+        data={"title": "Private PNG Track", "artist": "Admin", "is_public": "false"},
+        files={"file": ("priv_track.wav", wav_bytes, "audio/wav")},
+        headers=admin_h,
+    ).json()["song"]
+
+    # Ban dau chua co anh PNG rieng -> ke thua anh album
+    assert pub_song["has_custom_cover"] is False
+    assert pub_song["song_cover_url"] is None
+    assert pub_song["cover_url"] == album_cover_url
+
+    # 1. Chan user thuong upload anh PNG cho bai hat (403)
+    png_bytes = make_valid_png()
+    assert client.post(
+        f"/api/songs/{pub_song['id']}/cover",
+        files={"file": ("cover.png", png_bytes, "image/png")},
+        headers=user_h,
+    ).status_code == 403
+
+    # 2. Chi chap nhan dinh dang PNG (chan JPG va chan file gia mao .png)
+    fake_jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    assert client.post(
+        f"/api/songs/{pub_song['id']}/cover",
+        files={"file": ("photo.jpg", fake_jpg, "image/jpeg")},
+        headers=admin_h,
+    ).status_code == 400
+    assert client.post(
+        f"/api/songs/{pub_song['id']}/cover",
+        files={"file": ("fake.png", b"not-a-real-png-file-at-all", "image/png")},
+        headers=admin_h,
+    ).status_code == 400
+
+    # 3. Admin upload anh PNG hop le cho bai hat
+    up_png = client.post(
+        f"/api/songs/{pub_song['id']}/cover",
+        files={"file": ("track_art.png", png_bytes, "image/png")},
+        headers=admin_h,
+    )
+    assert up_png.status_code == 200
+    updated_song = up_png.json()["song"]
+    assert "cover_path" not in updated_song
+    assert updated_song["has_custom_cover"] is True
+    assert updated_song["song_cover_url"].startswith(f"/api/media/song-covers/{pub_song['id']}?v=")
+    assert updated_song["cover_url"] == updated_song["song_cover_url"]
+
+    # Tai anh PNG qua API media -> 200 image/png dung byte goc
+    media_resp = client.get(updated_song["cover_url"])
+    assert media_resp.status_code == 200
+    assert media_resp.headers["content-type"] == "image/png"
+    assert media_resp.content == png_bytes
+
+    # 4. Anh PNG rieng phai duoc uu tien tren ca /api/songs, /api/albums/{id} va /api/search
+    list_item = client.get("/api/songs").json()["songs"][0]
+    assert list_item["cover_url"] == updated_song["song_cover_url"]
+
+    album_detail = client.get(f"/api/albums/{album['id']}").json()
+    assert album_detail["songs"][0]["cover_url"] == updated_song["song_cover_url"]
+    assert album_detail["songs"][0]["has_custom_cover"] is True
+
+    search_item = client.get("/api/search?q=PNG").json()["songs"][0]
+    assert search_item["cover_url"] == updated_song["song_cover_url"]
+
+    # 5. Thay the anh PNG moi -> xoa file PNG cu tren storage
+    old_key = test_db.fetch_one("SELECT cover_path FROM songs WHERE id = :id", {"id": pub_song["id"]})["cover_path"]
+    assert test_storage.get_size(old_key) == len(png_bytes)
+
+    up_png_2 = client.post(
+        f"/api/songs/{pub_song['id']}/cover",
+        files={"file": ("track_art_v2.png", png_bytes, "image/png")},
+        headers=admin_h,
+    )
+    assert up_png_2.status_code == 200
+    new_key = test_db.fetch_one("SELECT cover_path FROM songs WHERE id = :id", {"id": pub_song["id"]})["cover_path"]
+    assert new_key != old_key
+    assert test_storage.get_size(old_key) is None
+    assert test_storage.get_size(new_key) == len(png_bytes)
+
+    # 6. Xoa anh PNG rieng -> xoa file tren storage va quay ve ke thua anh bia album
+    del_cov = client.delete(f"/api/songs/{pub_song['id']}/cover", headers=admin_h)
+    assert del_cov.status_code == 200
+    reverted = del_cov.json()["song"]
+    assert reverted["has_custom_cover"] is False
+    assert reverted["song_cover_url"] is None
+    assert reverted["cover_url"] == album_cover_url
+    assert test_storage.get_size(new_key) is None
+    assert client.get(f"/api/media/song-covers/{pub_song['id']}").status_code == 404
+
+    # 7. Bao ve anh PNG cua bai hat private (User 403, Admin ?token= 200) & don rac khi xoa bai hat
+    priv_cov = client.post(
+        f"/api/songs/{priv_song['id']}/cover",
+        files={"file": ("secret.png", png_bytes, "image/png")},
+        headers=admin_h,
+    )
+    assert priv_cov.status_code == 200
+    priv_cover_url = priv_cov.json()["song"]["cover_url"]
+    priv_cover_key = test_db.fetch_one("SELECT cover_path FROM songs WHERE id = :id", {"id": priv_song["id"]})["cover_path"]
+
+    assert client.get(priv_cover_url, headers=user_h).status_code == 403
+    assert client.get(f"{priv_cover_url}&token={admin_token}").status_code == 200
+
+    assert client.delete(f"/api/songs/{priv_song['id']}", headers=admin_h).status_code == 200
+    assert test_storage.get_size(priv_cover_key) is None
+
+
 
 
 

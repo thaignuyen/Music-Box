@@ -332,6 +332,29 @@ def validate_image_upload(filename: str, content_type: str | None, data: bytes) 
     return ext, canonical_mime
 
 
+def validate_png_upload(filename: str, content_type: str | None, data: bytes) -> tuple[str, str]:
+    """Xac thuc anh PNG rieng cho bai hat: bat buoc dinh dang .png, dung MIME & magic bytes PNG."""
+    if not data:
+        raise HTTPException(status_code=400, detail="File ảnh PNG rỗng")
+    if len(data) > settings.max_image_size_bytes:
+        max_mb = settings.max_image_size_bytes // (1024 * 1024)
+        raise HTTPException(status_code=413, detail=f"Ảnh PNG vượt quá giới hạn {max_mb}MB")
+
+    ext = Path(filename or "").suffix.lower()
+    if ext != ".png":
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ định dạng ảnh PNG (.png)")
+
+    canonical_mime, allowed_mimes = ALLOWED_IMAGE[".png"]
+    mime = (content_type or "").split(";")[0].strip().lower()
+    if mime not in allowed_mimes:
+        raise HTTPException(status_code=400, detail="MIME type không hợp lệ cho ảnh PNG")
+
+    if not _check_image_magic(".png", data):
+        raise HTTPException(status_code=400, detail="Nội dung file không phải ảnh PNG hợp lệ")
+
+    return ext, canonical_mime
+
+
 def extract_audio_duration(data: bytes, ext: str) -> int:
     """Tu dong doc thoi luong bai hat (tinh bang giay) tu metadata file nhac."""
     # Thu doc bang thu vien mutagen (ho tro MP3, FLAC, M4A, WAV)

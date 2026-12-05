@@ -155,7 +155,26 @@ cf r2 bucket create local-playlist-media
 
 ---
 
-## 5. Chạy kiểm thử tự động
+## 5. Cấu hình Cookies YouTube cho `yt-dlp` (khắc phục lỗi chống bot)
+
+Khi import nhạc từ link YouTube, nếu YouTube trả về lỗi `Sign in to confirm you're not a bot`, bạn có thể cấu hình cookies theo 1 trong 2 cách sau:
+
+### Cách 1 (khuyên dùng): Dùng file `cookies.txt` (định dạng Netscape)
+1. Mở tab ẩn danh, đăng nhập YouTube (nên dùng tài khoản phụ), sau đó xuất file cookies YouTube (ví dụ bằng tiện ích trình duyệt xuất Netscape `cookies.txt`) rồi đóng tab ẩn danh.
+2. Lưu file vào `./data/youtube_cookies.txt` (khớp với `YTDLP_COOKIES_FILE=./data/youtube_cookies.txt` trong `.env`).
+3. Hệ thống tự động đọc file mới ở mỗi lần tải (không cần khởi động lại server). Thư mục `data/` và `*cookies*.txt` đã được `.gitignore` loại trừ.
+
+### Cách 2 (dự phòng ở local): Đọc trực tiếp từ trình duyệt
+Trong `.env`, đặt biến `YTDLP_COOKIES_FROM_BROWSER` (và để trống hoặc không tạo file `data/youtube_cookies.txt`):
+```env
+YTDLP_COOKIES_FROM_BROWSER=firefox
+```
+- Hỗ trợ cú pháp `BROWSER[+KEYRING][:PROFILE][::CONTAINER]` (ví dụ: `firefox`, `edge`, `chrome`, `chrome:Default`).
+- **Lưu ý trên Windows**: Chrome/Edge khi đang mở thường khóa hoặc mã hóa cơ sở dữ liệu cookies, nên **Cách 1** hoặc `firefox` ổn định hơn.
+
+---
+
+## 6. Chạy kiểm thử tự động
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v

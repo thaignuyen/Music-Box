@@ -2,8 +2,8 @@
 Module xu ly tai nhac tu duong link (URL) cho Admin:
 1. Kiem tra URL an toan (chong SSRF - chan IP noi bo/private).
 2. Truy cap duong link va tai file nhac tam ve local:
-   - Link file nhac truc tiep (MP3, WAV, FLAC, M4A): tai bang httpx stream.
-   - Link nen tang web (YouTube, SoundCloud, TikTok...): tai bang yt-dlp + Node JS runtime + ffmpeg (chuyen sang MP3 chuan).
+   - Link file nhac truc tiep (MP3, WAV, FLAC, M4A): tai bang httpx stream (tu dong convert sang M4A/AAC neu chua phai M4A).
+   - Link nen tang web (YouTube, SoundCloud, TikTok...): tai bang yt-dlp + Node JS runtime + ffmpeg (uu tien luong M4A/AAC goc hoac chuyen sang M4A/AAC 128kbps chuan).
 3. Tu dong upload file vua tai len Cloudflare R2 / Storage va luu metadata vao Database.
 4. Sau khi upload xong (ke ca khi loi), tu dong truy cap file tam vua tai va xoa vinh vien khoi o dia local.
 """
@@ -11,6 +11,7 @@ Module xu ly tai nhac tu duong link (URL) cho Admin:
 from collections import OrderedDict
 import ipaddress
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -21,7 +22,7 @@ from urllib.parse import unquote, urljoin, urlparse
 import uuid
 import httpx
 
-from backend.config import settings
+from backend.config import ROOT_DIR, settings
 import backend.database as db_mod
 from backend.security import (
     ALLOWED_AUDIO,
@@ -34,6 +35,34 @@ import backend.storage as storage_mod
 
 # Thu muc tam nam o Temp he thong (NGOAI thu muc du an) de KHONG kich hoat uvicorn --reload lam mat tien trinh
 TEMP_DOWNLOAD_ROOT = Path(tempfile.gettempdir()) / "local_playlist_music_tmp"
+
+# File cookies mac dinh neu nguoi dung dat san trong thu muc data/
+DEFAULT_COOKIES_FILE = ROOT_DIR / "data" / "youtube_cookies.txt"
+
+# Cac ten mien nen tang video/nhac web -> bo qua buoc GET truc tiep de tranh gui request an danh thua
+YTDLP_PLATFORM_HOSTS = (
+    "youtube.com",
+    "youtu.be",
+    "soundcloud.com",
+    "tiktok.com",
+    "vimeo.com",
+    "twitch.tv",
+    "bilibili.com",
+    "dailymotion.com",
+    "fb.watch",
+    "facebook.com",
+    "instagram.com",
+)
+
+# Bieu thuc phan tich chuoi cau hinh BROWSER[+KEYRING][:PROFILE][::CONTAINER] theo chuan yt-dlp
+_COOKIES_FROM_BROWSER_RE = re.compile(
+    r"""(?x)
+    ^(?P<name>[^+:]+)
+    (?:\s*\+\s*(?P<keyring>[^:]+))?
+    (?:\s*:\s*(?!:)(?P<profile>.+?))?
+    (?:\s*::\s*(?P<container>.+))?$
+    """
+)
 
 # Chi bat True trong unit test de kiem thu tren mock HTTP server cuc bo
 ALLOW_PRIVATE_HOSTS_FOR_TEST = False
@@ -203,10 +232,131 @@ def _try_direct_audio_download(
     return None
 
 
+def _is_ytdlp_platform_url(url: str) -> bool:
+    """Nhan dien link nen tang web (YouTube, SoundCloud, TikTok...) de goi thang yt-dlp."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    return any(host == domain or host.endswith(f".{domain}") for domain in YTDLP_PLATFORM_HOSTS)
+
+
+def _has_cookie_entries(path: Path) -> bool:
+    """Kiem tra file cookies.txt co ton tai va chua it nhat mot dong cookie thuc te."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#") or stripped.startswith("#HttpOnly_"):
+            return True
+    return False
+
+
+def _parse_cookies_from_browser(spec: str) -> tuple[str, str | None, str | None, str | None] | None:
+    """
+    Phan tich chuoi YTDLP_COOKIES_FROM_BROWSER (BROWSER[+KEYRING][:PROFILE][::CONTAINER])
+    thanh tuple (browser_name, profile, keyring, container) dung chuan Python API cua yt-dlp.
+    """
+    cleaned = (spec or "").strip()
+    if not cleaned:
+        return None
+
+    mobj = _COOKIES_FROM_BROWSER_RE.fullmatch(cleaned)
+    if mobj is None:
+        raise ValueError(
+            "Giá trị YTDLP_COOKIES_FROM_BROWSER không đúng định dạng "
+            "(ví dụ hợp lệ: firefox, edge, chrome, chrome:Default)"
+        )
+
+    browser_name = mobj.group("name").strip().lower()
+    keyring = mobj.group("keyring").strip().upper() if mobj.group("keyring") else None
+    profile = mobj.group("profile").strip() if mobj.group("profile") else None
+    container = mobj.group("container").strip() if mobj.group("container") else None
+
+    try:
+        from yt_dlp.cookies import SUPPORTED_BROWSERS, SUPPORTED_KEYRINGS
+    except Exception:
+        SUPPORTED_BROWSERS = {"brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale"}
+        SUPPORTED_KEYRINGS = {"BASICTEXT", "GNOMEKEYRING", "KWALLET", "KWALLET5", "KWALLET6"}
+
+    if browser_name not in SUPPORTED_BROWSERS:
+        supported = ", ".join(sorted(SUPPORTED_BROWSERS))
+        raise ValueError(
+            f"Trình duyệt '{browser_name}' không được yt-dlp hỗ trợ đọc cookies (hỗ trợ: {supported})"
+        )
+    if keyring is not None and keyring not in SUPPORTED_KEYRINGS:
+        supported_kr = ", ".join(sorted(SUPPORTED_KEYRINGS))
+        raise ValueError(f"Keyring '{keyring}' không được hỗ trợ (hỗ trợ: {supported_kr})")
+
+    return (browser_name, profile, keyring, container)
+
+
+def _resolve_ytdlp_cookie_opts(job_dir: Path) -> tuple[dict, str]:
+    """
+    Xac dinh cau hinh cookies cho yt-dlp theo thu tu uu tien:
+    1. File cookies cau hinh qua YTDLP_COOKIES_FILE (neu ton tai va co noi dung cookie).
+    2. Trinh duyet cau hinh qua YTDLP_COOKIES_FROM_BROWSER.
+    3. File mac dinh ./data/youtube_cookies.txt (neu ton tai va co noi dung cookie).
+    File cookies duoc sao chep tam vao job_dir de an toan da luong va khong ghi de file goc.
+    """
+    configured_file = settings.ytdlp_cookies_file
+    if configured_file is not None and _has_cookie_entries(configured_file):
+        job_cookies = job_dir / "cookies.txt"
+        job_cookies.write_bytes(configured_file.read_bytes())
+        return {"cookiefile": str(job_cookies)}, "file"
+
+    browser_spec = (settings.ytdlp_cookies_from_browser or "").strip()
+    if browser_spec:
+        parsed_browser = _parse_cookies_from_browser(browser_spec)
+        if parsed_browser is not None:
+            return {"cookiesfrombrowser": parsed_browser}, "browser"
+
+    if configured_file is None and _has_cookie_entries(DEFAULT_COOKIES_FILE):
+        job_cookies = job_dir / "cookies.txt"
+        job_cookies.write_bytes(DEFAULT_COOKIES_FILE.read_bytes())
+        return {"cookiefile": str(job_cookies)}, "file"
+
+    return {}, "none"
+
+
+def _format_ytdlp_error(detail: str, cookie_source: str) -> str:
+    """Chuan hoa thong bao loi yt-dlp kem huong dan xu ly cookies cu the."""
+    normalized = detail.replace("’", "'").lower()
+
+    if "sign in to confirm" in normalized and "not a bot" in normalized:
+        if cookie_source == "none":
+            return (
+                f"Không thể tải từ đường link: {detail} — "
+                "Chưa có cookies YouTube hợp lệ. Hãy xuất file cookies YouTube (định dạng Netscape) "
+                "lưu vào data/youtube_cookies.txt hoặc cấu hình YTDLP_COOKIES_FROM_BROWSER trong file .env rồi thử lại."
+            )
+        return (
+            f"Không thể tải từ đường link: {detail} — "
+            "Cookies YouTube đang dùng có thể đã hết hạn hoặc bị YouTube từ chối. "
+            "Hãy xuất lại file data/youtube_cookies.txt mới (nên xuất từ tab ẩn danh rồi đóng tab) và thử lại."
+        )
+
+    if cookie_source == "browser" and any(
+        token in normalized
+        for token in ("could not copy", "cookie database", "failed to decrypt", "dpapi", "permission denied")
+    ):
+        return (
+            f"Không thể tải từ đường link: {detail} — "
+            "Không thể đọc cookies trực tiếp từ trình duyệt (trên Windows, Chrome/Edge đang mở thường khóa hoặc mã hóa file cookies). "
+            "Hãy đóng hoàn toàn trình duyệt, chuyển sang Firefox, hoặc xuất file data/youtube_cookies.txt (YTDLP_COOKIES_FILE)."
+        )
+
+    return f"Không thể tải từ đường link: {detail}"
+
+
 def _download_with_ytdlp(url: str, job_dir: Path, on_progress) -> tuple[Path, str, str, str]:
     """
     Dung yt-dlp + Node JS runtime + ffmpeg (neu co) tai am thanh tu YouTube, SoundCloud, TikTok...
-    Neu co ffmpeg -> tu dong trich xuat ra file MP3 chuan de phat muot tren moi trinh duyet.
+    Neu co ffmpeg -> uu tien giu nguyen luong M4A/AAC goc (neu co) hoac trich xuat sang file M4A (AAC 128kbps / mp4a)
+    kem faststart de phat muot tren moi trinh duyet.
     """
     try:
         import yt_dlp
@@ -227,20 +377,24 @@ def _download_with_ytdlp(url: str, job_dir: Path, on_progress) -> tuple[Path, st
         elif d.get("status") == "finished":
             if d.get("filename"):
                 final_paths.append(Path(d["filename"]))
-            on_progress(58, "Đã tải xong luồng âm thanh, đang convert sang MP3 cho nhẹ...")
+            on_progress(58, "Đã tải xong luồng âm thanh, đang xử lý sang M4A (AAC)...")
 
     def _postprocessor_hook(d: dict) -> None:
         if d.get("status") == "finished":
             fp = (d.get("info_dict") or {}).get("filepath")
             if fp:
                 final_paths.append(Path(fp))
-            on_progress(66, "Đã chuyển đổi âm thanh sang MP3 hoàn tất...")
+            on_progress(66, "Đã chuyển đổi âm thanh sang M4A (AAC) hoàn tất...")
 
     # Cau hinh JS runtime (bat Node neu may co cai Node.js de giai ma YouTube day du)
     js_runtimes = {"node": {}} if shutil.which("node") else {}
 
     ydl_opts: dict = {
-        "format": "bestaudio/best" if ffmpeg_exe else "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=wav]/bestaudio[ext=flac]/bestaudio",
+        "format": (
+            "bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=m4a]/bestaudio/best"
+            if ffmpeg_exe
+            else "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=wav]/bestaudio[ext=flac]/bestaudio"
+        ),
         "outtmpl": str(job_dir / "track.%(ext)s"),
         "noplaylist": True,
         "playlist_items": "1",
@@ -254,23 +408,33 @@ def _download_with_ytdlp(url: str, job_dir: Path, on_progress) -> tuple[Path, st
     if js_runtimes:
         ydl_opts["js_runtimes"] = js_runtimes
 
-    # Neu co ffmpeg -> tu dong trich xuat am thanh sang MP3 128kbps gon nhe (toi uu kho 5GB)
+    # Nap cookies cho yt-dlp (tu file YTDLP_COOKIES_FILE hoac trinh duyet YTDLP_COOKIES_FROM_BROWSER)
+    try:
+        cookie_opts, cookie_source = _resolve_ytdlp_cookie_opts(job_dir)
+    except ValueError as exc:
+        raise RuntimeError(f"Cấu hình cookies yt-dlp không hợp lệ: {exc}")
+    ydl_opts.update(cookie_opts)
+
+    # Neu co ffmpeg -> giu nguyen M4A/AAC goc (khong nen lai) hoac trich xuat sang M4A (AAC 128kbps) + faststart
     if ffmpeg_exe:
         ydl_opts["ffmpeg_location"] = ffmpeg_exe
         ydl_opts["postprocessors"] = [
             {
                 "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
+                "preferredcodec": "m4a",
                 "preferredquality": "128",
             }
         ]
+        ydl_opts["postprocessor_args"] = {
+            "extractaudio": ["-movflags", "+faststart"],
+        }
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
     except Exception as exc:
         detail = str(exc).strip()
-        raise RuntimeError(f"Không thể tải từ đường link: {detail}")
+        raise RuntimeError(_format_ytdlp_error(detail, cookie_source))
 
     if not info:
         err_hint = logger.errors[-1] if logger.errors else "Đường link không chứa nội dung âm thanh hợp lệ"
@@ -289,7 +453,11 @@ def _download_with_ytdlp(url: str, job_dir: Path, on_progress) -> tuple[Path, st
 
     if temp_file is None:
         all_files = sorted(
-            [p for p in job_dir.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))],
+            [
+                p
+                for p in job_dir.iterdir()
+                if p.is_file() and p.name != "cookies.txt" and not p.name.endswith((".part", ".ytdl"))
+            ],
             key=lambda p: p.stat().st_size,
             reverse=True,
         )
@@ -320,23 +488,24 @@ def _download_with_ytdlp(url: str, job_dir: Path, on_progress) -> tuple[Path, st
     return temp_file, inferred_title, inferred_artist, mime
 
 
-def _convert_to_mp3(source_file: Path, job_dir: Path, on_progress) -> tuple[Path, str]:
+def _convert_to_m4a(source_file: Path, job_dir: Path, on_progress) -> tuple[Path, str]:
     """
-    Chuyen doi file am thanh (WAV, FLAC, M4A...) sang MP3 128kbps bang ffmpeg cho nhe dung luong.
-    Sau khi chuyen doi thanh cong -> xoa ngay file goc nang hon trong thu muc tam.
+    Chuyen doi file am thanh (MP3, WAV, FLAC...) sang M4A (AAC 128kbps / mp4a) bang ffmpeg.
+    Su dung -movflags +faststart de dat moov atom o dau file, giup stream HTTP Range 206 muot ma.
+    Sau khi chuyen doi thanh cong -> xoa ngay file goc trong thu muc tam.
     """
-    if source_file.suffix.lower() == ".mp3":
-        return source_file, "audio/mpeg"
+    if source_file.suffix.lower() == ".m4a":
+        return source_file, "audio/mp4"
 
     ffmpeg_exe = _get_ffmpeg_path()
     if not ffmpeg_exe:
         # Khong co ffmpeg -> giu nguyen dinh dang goc
         return source_file, ALLOWED_AUDIO.get(source_file.suffix.lower(), ("application/octet-stream",))[0]
 
-    on_progress(66, "Đang chuyển đổi âm thanh sang MP3 cho nhẹ...")
-    mp3_file = job_dir / "converted.mp3"
+    on_progress(66, "Đang chuyển đổi âm thanh sang M4A (AAC) cho nhẹ...")
+    m4a_file = job_dir / "converted.m4a"
 
-    # Chay ffmpeg nen am thanh sang MP3 128kbps va loai bo luong video/anh thua (-vn)
+    # Chay ffmpeg nen am thanh sang M4A (AAC / mp4a) 128kbps, bo luong video/anh thua (-vn) va bat faststart
     cmd = [
         ffmpeg_exe,
         "-y",
@@ -344,24 +513,26 @@ def _convert_to_mp3(source_file: Path, job_dir: Path, on_progress) -> tuple[Path
         str(source_file),
         "-vn",
         "-codec:a",
-        "libmp3lame",
+        "aac",
         "-b:a",
         "128k",
-        str(mp3_file),
+        "-movflags",
+        "+faststart",
+        str(m4a_file),
     ]
     # An cua so cmd khi goi ffmpeg tren Windows (tranh nhay cua so khi chay desktop_app)
-    run_kwargs = {"capture_output": True, "text": True, "timeout": 300}
+    run_kwargs = {"capture_output": True, "text": True, "timeout": 600}
     if sys.platform == "win32":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     proc = subprocess.run(cmd, **run_kwargs)
-    if proc.returncode != 0 or not mp3_file.exists() or mp3_file.stat().st_size == 0:
-        raise RuntimeError("Không thể chuyển đổi file âm thanh sang MP3")
+    if proc.returncode != 0 or not m4a_file.exists() or m4a_file.stat().st_size == 0:
+        raise RuntimeError("Không thể chuyển đổi file âm thanh sang M4A")
 
     # Xoa ngay file goc chua nen de tiet kiem o dia tam
     source_file.unlink(missing_ok=True)
-    on_progress(70, "Đã chuyển đổi sang MP3 thành công!")
-    return mp3_file, "audio/mpeg"
+    on_progress(70, "Đã chuyển đổi sang M4A (AAC) thành công!")
+    return m4a_file, "audio/mp4"
 
 
 def _run_import_worker(
@@ -392,22 +563,22 @@ def _run_import_worker(
 
         # --- BUOC 1: TRUY CAP DUONG LINK VA TAI VE LOCAL TAM ---
         _update_job(job_id, stage="downloading", progress=5, message="Đang kết nối và tải âm thanh từ đường link...")
-        direct_res = _try_direct_audio_download(url, job_dir, _progress)
+        direct_res = None if _is_ytdlp_platform_url(url) else _try_direct_audio_download(url, job_dir, _progress)
         if direct_res is not None:
             temp_file, inferred_title, inferred_artist, mime = direct_res
         else:
             temp_file, inferred_title, inferred_artist, mime = _download_with_ytdlp(url, job_dir, _progress)
 
-        # --- BUOC 2: KIEM TRA FILE & TU DONG CONVERT SANG MP3 CHO NHE ---
+        # --- BUOC 2: KIEM TRA FILE & TU DONG CONVERT SANG M4A (AAC) ---
         _update_job(job_id, stage="uploading", progress=64, message="Đã tải xong! Đang kiểm tra định dạng âm thanh...")
         raw_data = temp_file.read_bytes()
         validate_audio_upload(temp_file.name, mime, raw_data)
 
-        # Neu file tai ve chua phai MP3 (WAV, FLAC, M4A...) -> tu dong convert sang MP3 128kbps cho nhe
-        if temp_file.suffix.lower() != ".mp3":
-            temp_file, mime = _convert_to_mp3(temp_file, job_dir, _progress)
+        # Neu file tai ve chua phai M4A (MP3, WAV, FLAC...) -> tu dong convert sang M4A (AAC 128kbps) cho nhe
+        if temp_file.suffix.lower() != ".m4a":
+            temp_file, mime = _convert_to_m4a(temp_file, job_dir, _progress)
 
-        _update_job(job_id, stage="uploading", progress=74, message="Đang chuẩn bị tải file MP3 lên kho lưu trữ...")
+        _update_job(job_id, stage="uploading", progress=74, message="Đang chuẩn bị tải file M4A lên kho lưu trữ...")
         data = temp_file.read_bytes()
         ext, canonical_mime = validate_audio_upload(temp_file.name, mime, data)
 

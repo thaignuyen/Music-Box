@@ -122,6 +122,102 @@ export function apiUpload(path, formData, onProgress) {
   });
 }
 
+/** Upload bài hát cỡ lớn (> 80MB) theo từng mảnh (R2 Multipart) khi chạy trên Cloudflare Workers */
+const MULTIPART_THRESHOLD_BYTES = 80 * 1024 * 1024;
+
+async function uploadSongMultipart(formData, onProgress) {
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size <= MULTIPART_THRESHOLD_BYTES) {
+    return apiUpload("/api/songs/upload", formData, onProgress);
+  }
+
+  const initPayload = {
+    filename: file.name,
+    content_type: file.type || "application/octet-stream",
+    file_size: file.size,
+    title: String(formData.get("title") || ""),
+    artist: String(formData.get("artist") || ""),
+    album_id: formData.get("album_id") || null,
+    duration: Number(formData.get("duration") || 0),
+    is_public: !["false", "0", "off"].includes(String(formData.get("is_public") ?? "true").toLowerCase()),
+  };
+
+  let initRes;
+  try {
+    initRes = await apiRequest("/api/songs/upload/init", {
+      method: "POST",
+      body: JSON.stringify(initPayload),
+    });
+  } catch (err) {
+    // Neu dang chay Python local (khong co endpoint multipart) -> quay lai upload thuong
+    if (String(err.message || "").includes("404") || String(err.message || "").includes("Not Found")) {
+      return apiUpload("/api/songs/upload", formData, onProgress);
+    }
+    throw err;
+  }
+
+  const uploadId = initRes.upload_id;
+  const chunkSize = Number(initRes.chunk_size || 32 * 1024 * 1024);
+  const totalParts = Math.ceil(file.size / chunkSize);
+
+  try {
+    let uploadedBytes = 0;
+    for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+      const start = (partNumber - 1) * chunkSize;
+      const end = Math.min(file.size, start + chunkSize);
+      const chunk = file.slice(start, end);
+
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(
+          "POST",
+          `/api/songs/upload/part?upload_id=${encodeURIComponent(uploadId)}&part_number=${partNumber}`,
+        );
+        const token = authStorage.getAccessToken();
+        if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && typeof onProgress === "function") {
+            const pct = Math.min(98, Math.round(((uploadedBytes + evt.loaded) / file.size) * 100));
+            onProgress(pct);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            uploadedBytes += chunk.size;
+            resolve();
+          } else {
+            let msg = `Upload mảnh ${partNumber} thất bại (${xhr.status})`;
+            try {
+              const parsed = JSON.parse(xhr.responseText || "{}");
+              if (parsed.detail) msg = parsed.detail;
+            } catch {
+              // ignore
+            }
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Lỗi mạng khi tải mảnh nhạc lên"));
+        xhr.send(chunk);
+      });
+    }
+
+    const done = await apiRequest("/api/songs/upload/complete", {
+      method: "POST",
+      body: JSON.stringify({ upload_id: uploadId }),
+    });
+    if (typeof onProgress === "function") onProgress(100);
+    return done;
+  } catch (err) {
+    await apiRequest("/api/songs/upload/abort", {
+      method: "POST",
+      body: JSON.stringify({ upload_id: uploadId }),
+    }).catch(() => {});
+    throw err;
+  }
+}
+
 /** Tap cac phuong thuc API gon gang, de noi */
 export const api = {
   // Auth
@@ -154,7 +250,7 @@ export const api = {
     if (includePrivate) params.set("include_private", "true");
     return apiRequest(`/api/songs?${params.toString()}`);
   },
-  uploadSong: (formData, onProgress) => apiUpload("/api/songs/upload", formData, onProgress),
+  uploadSong: (formData, onProgress) => uploadSongMultipart(formData, onProgress),
   myUploads: () => apiRequest("/api/songs/my-uploads"),
   deleteMyUpload: (id) => apiRequest(`/api/songs/my-uploads/${id}`, { method: "DELETE" }),
   importSongFromUrl: (payload) =>
@@ -162,6 +258,12 @@ export const api = {
   getImportStatus: (jobId) =>
     apiRequest(`/api/songs/import-status/${encodeURIComponent(jobId)}`),
   updateSong: (id, payload) => apiRequest(`/api/songs/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  uploadSongCover: (id, file, onProgress) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return apiUpload(`/api/songs/${id}/cover`, fd, onProgress);
+  },
+  deleteSongCover: (id) => apiRequest(`/api/songs/${id}/cover`, { method: "DELETE" }),
   deleteSong: (id) => apiRequest(`/api/songs/${id}`, { method: "DELETE" }),
 
   // Search & Admin Stats / Moderation

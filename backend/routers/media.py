@@ -190,6 +190,53 @@ def get_album_cover(
     )
 
 
+@router.get("/api/media/song-covers/{song_id}")
+def get_song_cover(
+    song_id: int,
+    user: dict | None = Depends(get_optional_user),
+):
+    """Tra ve anh PNG rieng cua bai hat (kiem tra quyen truy cap giong API stream)."""
+    row = db.fetch_one(
+        """
+        SELECT s.id, s.cover_path, s.is_public,
+               s.approval_status, s.uploaded_by,
+               s.album_id, a.is_public AS album_is_public
+        FROM songs s
+        LEFT JOIN albums a ON s.album_id = a.id
+        WHERE s.id = :id
+        """,
+        {"id": song_id},
+    )
+    if not row or not row.get("cover_path"):
+        raise HTTPException(status_code=404, detail="Khong tim thay anh PNG cua bai hat")
+
+    is_admin = bool(user and user.get("role") == "admin")
+    is_owner = bool(user and row.get("uploaded_by") is not None and int(row["uploaded_by"]) == int(user["id"]))
+    not_approved = row.get("approval_status", "approved") != "approved"
+    is_private = (not bool(row["is_public"])) or (
+        row["album_id"] is not None and not bool(row["album_is_public"])
+    )
+
+    if not_approved and not (is_admin or is_owner):
+        raise HTTPException(status_code=403, detail="Bai hat dang cho Admin phe duyet")
+    if is_private and not (is_admin or (is_owner and not_approved)):
+        raise HTTPException(status_code=403, detail="Khong co quyen xem anh bia bai hat rieng tu nay")
+
+    img_bytes = storage.read_bytes(row["cover_path"])
+    if img_bytes is None:
+        raise HTTPException(status_code=404, detail="File anh PNG khong ton tai tren kho luu tru")
+
+    ext = Path(row["cover_path"]).suffix.lower()
+    mime = IMAGE_MIME_MAP.get(ext, "image/png")
+    cache_control = "private, no-store" if (is_private or not_approved) else "public, max-age=86400"
+
+    return Response(
+        content=img_bytes,
+        media_type=mime,
+        headers={"Cache-Control": cache_control},
+    )
+
+
 @router.get("/api/media/greeting-voice")
 def stream_greeting_voice(request: Request):
     """Phuc vu file giong noi loi chao da import (ho tro HTTP Range Requests 206)."""

@@ -60,6 +60,8 @@ class Song(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     artist: Mapped[str] = mapped_column(String(200), nullable=False)
     file_path: Mapped[str] = mapped_column(String(300), nullable=False)
+    cover_path: Mapped[str | None] = mapped_column(String(300), nullable=True, default=None)
+    cover_updated_at: Mapped[str | None] = mapped_column(String(40), nullable=True, default=None)
     duration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     file_format: Mapped[str] = mapped_column(String(20), nullable=False)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

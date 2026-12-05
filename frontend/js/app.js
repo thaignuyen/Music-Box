@@ -16,17 +16,24 @@ import { renderGreetingSettings } from "./components/GreetingSettings.js";
 import { openLoginModal } from "./components/LoginForm.js";
 import { renderMemberApproval } from "./components/MemberApproval.js";
 import { openMemberUploadModal } from "./components/MemberUploadModal.js";
-import { MusicPlayer } from "./components/MusicPlayer.js";
-import { renderMusicManager } from "./components/MusicUpload.js";
+import { MusicPlayer } from "./components/MusicPlayer.js?v=4";
+import { renderMusicManager } from "./components/MusicUpload.js?v=2";
 import { renderSongApproval } from "./components/SongApproval.js";
 import { createSongRow } from "./components/SongRow.js";
+import { showStartupSplash } from "./components/SplashScreen.js";
 import { escapeHtml, formatBytes, ICONS, showToast } from "./utils.js";
+
+// Hien thi man hinh logo "Music Box" kem hieu ung NeonLogo & lam mo nen ngay khi mo trang (tat sau 1s)
+showStartupSplash(document.getElementById("startupSplash"));
+
+const MAX_RECENT_SONGS = 3;
 
 // Trang thai trung tam cua ung dung
 const state = {
   user: authStorage.getUser(),
   albums: [],
   songs: [],
+  libraryLoaded: false,
   adminAlbums: [],
   adminSongs: [],
   selectedAlbumId: null,
@@ -141,6 +148,11 @@ function renderAuthHeader() {
   const toggleBtn = area.querySelector("#toggleAdminBtn");
   if (toggleBtn) {
     toggleBtn.addEventListener("click", () => {
+      if (state.adminOpen && state.adminCollapsed) {
+        state.adminCollapsed = false;
+        syncAdminCollapseUI();
+        return;
+      }
       state.adminOpen = !state.adminOpen;
       if (state.adminOpen) state.adminCollapsed = false;
       window.location.hash = state.adminOpen ? "#admin" : "#home";
@@ -172,6 +184,8 @@ function renderAuthHeader() {
     state.user = null;
     state.adminOpen = false;
     state.adminCollapsed = false;
+    state.pendingBadges = { pendingMembers: 0, pendingSongs: 0 };
+    syncAdminCollapsedBadge();
     window.location.hash = "#home";
     showToast("Đã đăng xuất");
     renderAuthHeader();
@@ -206,7 +220,6 @@ async function loadLibrary() {
       state.albums = res.albums || [];
       state.songs = res.songs || [];
       state.selectedAlbumDetail = null;
-      renderSelectedAlbumBanner(null);
     } else if (state.selectedAlbumId !== null) {
       // Dang xem chi tiet 1 album cu the
       const [albumsRes, detailRes] = await Promise.all([
@@ -216,7 +229,6 @@ async function loadLibrary() {
       state.albums = albumsRes.albums || [];
       state.songs = detailRes.songs || [];
       state.selectedAlbumDetail = detailRes.album || null;
-      renderSelectedAlbumBanner(detailRes.album);
     } else {
       // Trang chu: tai danh sach album public va bai hat public
       const [albumsRes, songsRes] = await Promise.all([
@@ -226,9 +238,10 @@ async function loadLibrary() {
       state.albums = albumsRes.albums || [];
       state.songs = songsRes.songs || [];
       state.selectedAlbumDetail = null;
-      renderSelectedAlbumBanner(null);
     }
 
+    state.libraryLoaded = true;
+    player.syncSongs(state.songs);
     renderAlbums();
     renderSongs();
 
@@ -249,6 +262,7 @@ async function refreshAdminBadges() {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
     };
+    syncAdminCollapsedBadge();
     const sidebarMount = document.getElementById("adminSidebarMount");
     if (sidebarMount) {
       renderAdminSidebar(
@@ -273,6 +287,7 @@ async function refreshLibraryAndAdminBadgesOnly() {
       const res = await api.search(q);
       state.albums = res.albums || [];
       state.songs = res.songs || [];
+      state.selectedAlbumDetail = null;
     } else if (state.selectedAlbumId !== null) {
       const [albumsRes, detailRes] = await Promise.all([
         api.listAlbums("", false),
@@ -281,7 +296,6 @@ async function refreshLibraryAndAdminBadgesOnly() {
       state.albums = albumsRes.albums || [];
       state.songs = detailRes.songs || [];
       state.selectedAlbumDetail = detailRes.album || null;
-      renderSelectedAlbumBanner(detailRes.album);
     } else {
       const [albumsRes, songsRes] = await Promise.all([
         api.listAlbums("", false),
@@ -289,7 +303,10 @@ async function refreshLibraryAndAdminBadgesOnly() {
       ]);
       state.albums = albumsRes.albums || [];
       state.songs = songsRes.songs || [];
+      state.selectedAlbumDetail = null;
     }
+    state.libraryLoaded = true;
+    player.syncSongs(state.songs);
     renderAlbums();
     renderSongs();
 
@@ -317,10 +334,12 @@ async function loadAdminData() {
     ]);
     state.adminAlbums = albRes.albums || [];
     state.adminSongs = songRes.songs || [];
+    player.syncSongs(state.adminSongs);
     state.pendingBadges = {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
     };
+    syncAdminCollapsedBadge();
     renderAdminPanelContent();
   } catch (err) {
     showToast(err.message, true);
@@ -353,8 +372,7 @@ async function playSongWithAlbumContext(song) {
     try {
       const detail = await api.getAlbum(song.album_id);
       if (detail.songs && detail.songs.length) {
-        const idx = detail.songs.findIndex((s) => Number(s.id) === Number(song.id));
-        player.playList(detail.songs, idx >= 0 ? idx : 0, {
+        player.playSongInContext(song, detail.songs, {
           context: {
             albumId: detail.album.id,
             title: detail.album.title,
@@ -369,10 +387,10 @@ async function playSongWithAlbumContext(song) {
     }
   }
 
-  player.playSongInContext(song, state.songs, {
+  player.playSongInContext(song, getDisplayedSongs(), {
     context: {
       albumId: null,
-      title: state.searchQuery.trim() ? `Kết quả: ${state.searchQuery.trim()}` : "Nhạc Đề Xuất",
+      title: state.searchQuery.trim() ? `Kết quả: ${state.searchQuery.trim()}` : "Nghe Gần Đây",
       artist: "",
     },
     autoFullscreen: true,
@@ -380,8 +398,51 @@ async function playSongWithAlbumContext(song) {
 }
 
 // ==========================================================
-// 4. RENDER ALBUM CAROUSEL, BANNER & DANH SACH BAI HAT
+// 4. RENDER ALBUM CAROUSEL & DANH SACH BAI HAT
 // ==========================================================
+
+function isHomeRecentView() {
+  return !state.searchQuery.trim() && state.selectedAlbumId === null;
+}
+
+function getRecentSongsForDisplay(limit = MAX_RECENT_SONGS) {
+  if (!state.libraryLoaded) return [];
+  const songById = new Map(state.songs.map((s) => [Number(s.id), s]));
+  const result = [];
+  const seen = new Set();
+
+  for (const item of player.getRecentSongs(null)) {
+    const id = Number(item?.id);
+    if (!Number.isFinite(id) || seen.has(id)) continue;
+    const fresh = songById.get(id);
+    if (!fresh) continue;
+    seen.add(id);
+    result.push(fresh);
+    if (result.length >= limit) break;
+  }
+
+  return result;
+}
+
+function getDisplayedSongs() {
+  if (isHomeRecentView()) {
+    return getRecentSongsForDisplay(MAX_RECENT_SONGS);
+  }
+  return state.songs;
+}
+
+function updateSongSectionTitle() {
+  const titleEl = document.getElementById("songSectionTitle");
+  if (!titleEl) return;
+
+  if (state.searchQuery.trim()) {
+    titleEl.textContent = `Kết quả tìm kiếm: "${state.searchQuery.trim()}"`;
+  } else if (state.selectedAlbumDetail) {
+    titleEl.textContent = `Bài hát trong ${state.selectedAlbumDetail.title}`;
+  } else {
+    titleEl.textContent = "Nghe Gần Đây";
+  }
+}
 
 function renderAlbums() {
   const mount = document.getElementById("albumCarouselMount");
@@ -423,83 +484,44 @@ function renderAlbums() {
   });
 }
 
-function renderSelectedAlbumBanner(album) {
-  const banner = document.getElementById("selectedAlbumBanner");
-  const titleEl = document.getElementById("songSectionTitle");
-
-  if (!album) {
-    banner.classList.add("hidden");
-    banner.innerHTML = "";
-    titleEl.textContent = state.searchQuery.trim()
-      ? `Kết quả tìm kiếm: "${state.searchQuery.trim()}"`
-      : "Nhạc Đề Xuất";
-    return;
-  }
-
-  titleEl.textContent = `Bài hát trong ${album.title}`;
-  banner.classList.remove("hidden");
-  banner.innerHTML = `
-    <div class="album-banner-left">
-      ${
-        album.cover_url
-          ? `<img class="album-banner-thumb" src="${escapeHtml(withMediaAuth(album.cover_url))}" alt="${escapeHtml(album.title)}" />`
-          : `<div class="album-banner-thumb cover-placeholder">${ICONS.music}</div>`
-      }
-      <div>
-        <div style="font-weight:600; font-size:15px;">${escapeHtml(album.title)} &mdash; ${escapeHtml(album.artist)}</div>
-        <div class="album-banner-desc">${escapeHtml(album.description || `${album.song_count} bài hát`)}</div>
-      </div>
-    </div>
-    <div style="display:flex; gap:8px;">
-      <button type="button" class="btn btn-primary btn-sm" id="playSelectedAlbumBtn">Phát album</button>
-      <button type="button" class="btn btn-sm" id="clearAlbumFilterBtn">Tất cả bài hát</button>
-    </div>
-  `;
-
-  banner.querySelector("#playSelectedAlbumBtn").addEventListener("click", () => {
-    if (!state.songs.length) {
-      showToast("Album này chưa có bài hát nào");
-      return;
-    }
-    player.playList(state.songs, 0, {
-      context: {
-        albumId: album.id,
-        title: album.title,
-        artist: album.artist,
-      },
-      autoFullscreen: true,
-    });
-  });
-  banner.querySelector("#clearAlbumFilterBtn").addEventListener("click", () => {
-    state.selectedAlbumId = null;
-    window.location.hash = "#home";
-    loadLibrary();
-  });
-}
-
 function renderSongs() {
+  updateSongSectionTitle();
+
   const mount = document.getElementById("songListMount");
-  document.getElementById("songCountLabel").textContent = state.songs.length
-    ? `${state.songs.length} bài hát`
+  const displayedSongs = getDisplayedSongs();
+  document.getElementById("songCountLabel").textContent = displayedSongs.length
+    ? `${displayedSongs.length} bài hát`
     : "";
   mount.innerHTML = "";
 
-  if (!state.songs.length) {
-    mount.innerHTML = `
-      <div class="empty-state">
-        <strong>Chưa có bài hát nào</strong>
-        ${
-          state.searchQuery.trim()
-            ? "Không tìm thấy bài hát phù hợp với từ khóa."
-            : "Kho nhạc hiện đang trống. Admin có thể tải nhạc lên từ Admin Panel."
-        }
-      </div>
-    `;
+  if (!displayedSongs.length) {
+    if (state.searchQuery.trim()) {
+      mount.innerHTML = `
+        <div class="empty-state">
+          <strong>Chưa có bài hát nào</strong>
+          Không tìm thấy bài hát phù hợp với từ khóa.
+        </div>
+      `;
+    } else if (state.selectedAlbumDetail) {
+      mount.innerHTML = `
+        <div class="empty-state">
+          <strong>Album chưa có bài hát nào</strong>
+          Admin có thể tải nhạc vào album này từ Admin Panel.
+        </div>
+      `;
+    } else {
+      mount.innerHTML = `
+        <div class="empty-state">
+          <strong>Chưa có bài hát nào nghe gần đây</strong>
+          Hãy chọn một album hoặc phát một bài hát để hiển thị 3 bản nhạc đã nghe gần nhất tại đây.
+        </div>
+      `;
+    }
     return;
   }
 
   const currentSong = player.getCurrentSong();
-  state.songs.forEach((song) => {
+  displayedSongs.forEach((song) => {
     const row = createSongRow(song, {
       isActive: Boolean(currentSong && Number(currentSong.id) === Number(song.id)),
       isPlaying: player.isPlaying,
@@ -526,6 +548,7 @@ function renderSongs() {
         if (!confirm(`Xóa vĩnh viễn bài hát "${s.title}"?`)) return;
         try {
           await api.deleteSong(s.id);
+          player.removeRecentSong(s.id);
           showToast("Đã xóa bài hát");
           await loadLibrary();
         } catch (err) {
@@ -570,19 +593,39 @@ function renderQueueDrawer() {
 }
 
 // ==========================================================
-// 6. ADMIN PANEL (THU GON MUI TEN LEN + 6 TAB QUAN TRI)
+// 6. ADMIN PANEL (LEP VAO GOC PHAI MAN HINH + 6 TAB QUAN TRI)
 // ==========================================================
+
+function syncAdminCollapsedBadge() {
+  const badge = document.getElementById("adminCollapsedBadge");
+  if (!badge) return;
+  const totalPending =
+    Number(state.pendingBadges.pendingMembers || 0) + Number(state.pendingBadges.pendingSongs || 0);
+  if (totalPending > 0) {
+    badge.textContent = totalPending > 99 ? "99+" : String(totalPending);
+    badge.classList.remove("hidden");
+    badge.setAttribute("aria-label", `${totalPending} mục chờ duyệt`);
+  } else {
+    badge.textContent = "";
+    badge.classList.add("hidden");
+  }
+}
 
 function syncAdminCollapseUI() {
   const panel = document.getElementById("adminPanel");
+  const panelHeader = document.getElementById("adminPanelHeader");
   const collapseBtn = document.getElementById("collapseAdminPanelBtn");
   if (!panel || !collapseBtn) return;
 
   panel.classList.toggle("collapsed", state.adminCollapsed);
   collapseBtn.setAttribute("aria-expanded", String(!state.adminCollapsed));
-  const label = state.adminCollapsed ? "Mở rộng Admin Panel" : "Thu gọn Admin Panel";
+  const label = state.adminCollapsed ? "Mở rộng Admin Panel" : "Thu gọn vào góc phải";
   collapseBtn.title = label;
   collapseBtn.setAttribute("aria-label", label);
+  if (panelHeader) {
+    panelHeader.title = state.adminCollapsed ? "Mở rộng Admin Panel" : "";
+  }
+  syncAdminCollapsedBadge();
 }
 
 function syncAdminPanelVisibility() {
@@ -653,6 +696,7 @@ async function renderAdminPanelContent() {
       pendingMembers: Number(stats.users?.pending || 0),
       pendingSongs: Number(stats.songs?.pending || 0),
     };
+    syncAdminCollapsedBadge();
     renderAdminSidebar(
       sidebarMount,
       state.adminTab,
@@ -664,6 +708,106 @@ async function renderAdminPanelContent() {
     );
 
     if (state.adminTab === "stats") {
+      const cf = stats.cloudflare_usage || null;
+      const fmtNum = (n) => Number(n || 0).toLocaleString("vi-VN");
+      const barColorClass = (pct) => (pct >= 90 ? "quota-fill-danger" : pct >= 75 ? "quota-fill-warn" : "quota-fill-ok");
+
+      const cfMonitorHtml = cf
+        ? (() => {
+            const badgeClass =
+              cf.guard_status === "blocked"
+                ? "quota-badge-danger"
+                : cf.guard_status === "warning"
+                  ? "quota-badge-warn"
+                  : "quota-badge-ok";
+            const badgeText =
+              cf.guard_status === "blocked"
+                ? "ĐÃ TỰ NGẮT BẢO VỆ 0đ"
+                : cf.guard_status === "warning"
+                  ? "CẢNH BÁO SẮP CHẠM TRẦN"
+                  : "AN TOÀN — 0đ";
+
+            const storagePct = Math.min(100, Number(cf.r2_storage?.used_percent_of_cap || 0));
+            const readPct = Math.min(100, Number(cf.r2_class_b_month?.used_percent_of_cap || 0));
+            const writePct = Math.min(100, Number(cf.r2_class_a_month?.used_percent_of_cap || 0));
+            const dailyPct = Math.min(100, Number(cf.worker_requests_today?.used_percent_of_cap || 0));
+
+            const blockedHtml =
+              Array.isArray(cf.blocked_reasons) && cf.blocked_reasons.length
+                ? `<div class="quota-alert">${cf.blocked_reasons.map((r) => `<div>&bull; ${escapeHtml(r)}</div>`).join("")}</div>`
+                : "";
+
+            return `
+              <div class="admin-section-block quota-monitor-block">
+                <div class="quota-header">
+                  <div>
+                    <div class="admin-block-title" style="margin-bottom:2px;">Giám Sát Hạn Mức Miễn Phí 0đ (Cloudflare R2 &amp; Workers)</div>
+                    <div class="admin-item-sub">Chu kỳ tháng UTC: <strong>${escapeHtml(cf.month || "")}</strong> &middot; Hôm nay: ${escapeHtml(cf.day || "")}</div>
+                  </div>
+                  <span class="quota-badge ${badgeClass}">${badgeText}</span>
+                </div>
+                ${blockedHtml}
+
+                <div class="quota-list">
+                  <div class="quota-row">
+                    <div class="quota-row-head">
+                      <span>Dung lượng R2 (trần cứng 8 GB / 10 GB Free)</span>
+                      <strong>${formatBytes(cf.r2_storage.used_bytes)} / ${formatBytes(cf.r2_storage.hard_cap_bytes)} (${cf.r2_storage.used_percent_of_cap}%)</strong>
+                    </div>
+                    <div class="upload-progress-bar">
+                      <div class="upload-progress-fill ${barColorClass(storagePct)}" style="width:${storagePct}%;"></div>
+                    </div>
+                  </div>
+
+                  <div class="quota-row">
+                    <div class="quota-row-head">
+                      <span>Lượt đọc tháng này — R2 Class B (Free: ${fmtNum(cf.r2_class_b_month.free_tier)} req)</span>
+                      <strong>${fmtNum(cf.r2_class_b_month.used)} / ${fmtNum(cf.r2_class_b_month.hard_cap)} (${cf.r2_class_b_month.used_percent_of_cap}%)</strong>
+                    </div>
+                    <div class="upload-progress-bar">
+                      <div class="upload-progress-fill ${barColorClass(readPct)}" style="width:${readPct}%;"></div>
+                    </div>
+                  </div>
+
+                  <div class="quota-row">
+                    <div class="quota-row-head">
+                      <span>Lượt ghi tháng này — R2 Class A (Free: ${fmtNum(cf.r2_class_a_month.free_tier)} req)</span>
+                      <strong>${fmtNum(cf.r2_class_a_month.used)} / ${fmtNum(cf.r2_class_a_month.hard_cap)} (${cf.r2_class_a_month.used_percent_of_cap}%)</strong>
+                    </div>
+                    <div class="upload-progress-bar">
+                      <div class="upload-progress-fill ${barColorClass(writePct)}" style="width:${writePct}%;"></div>
+                    </div>
+                  </div>
+
+                  <div class="quota-row">
+                    <div class="quota-row-head">
+                      <span>Request API hôm nay (Workers Free: ${fmtNum(cf.worker_requests_today.free_tier)}/ngày)</span>
+                      <strong>${fmtNum(cf.worker_requests_today.used)} / ${fmtNum(cf.worker_requests_today.hard_cap)} (${cf.worker_requests_today.used_percent_of_cap}%)</strong>
+                    </div>
+                    <div class="upload-progress-bar">
+                      <div class="upload-progress-fill ${barColorClass(dailyPct)}" style="width:${dailyPct}%;"></div>
+                    </div>
+                  </div>
+
+                  <div class="quota-summary-grid">
+                    <div class="quota-mini-stat">
+                      <div class="quota-mini-label">Tổng request API tháng này</div>
+                      <div class="quota-mini-val">${fmtNum(cf.worker_requests_month)} req</div>
+                    </div>
+                    <div class="quota-mini-stat">
+                      <div class="quota-mini-label">Băng thông tải ra (R2 Egress)</div>
+                      <div class="quota-mini-val">${formatBytes(cf.r2_egress_month_bytes)} <span class="quota-free-tag">0đ</span></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="admin-item-sub" style="margin-top:8px; white-space:normal;">
+                  Cơ chế bảo vệ 0đ tự động khóa ghi/đọc khi chạm ngưỡng an toàn (8 GB, 90% Class A/B, 95% req/ngày) để tuyệt đối không phát sinh chi phí.
+                </div>
+              </div>
+            `;
+          })()
+        : "";
+
       contentMount.innerHTML = `
         <div class="admin-section-block">
           <div class="admin-block-title">Tổng quan kho nhạc</div>
@@ -690,6 +834,7 @@ async function renderAdminPanelContent() {
             <div class="upload-progress-fill" style="width:${Math.min(100, stats.storage.used_percent)}%;"></div>
           </div>
         </div>
+        ${cfMonitorHtml}
       `;
     } else {
       const greetingRes = await api.getGreeting().catch(() => ({ greeting: state.greetingConfig }));
@@ -743,10 +888,11 @@ async function renderAdminPanelContent() {
   }
 }
 
-/** Modal sua metadata bai hat (doi ten, nghe si, doi album, thoi luong, an/hien) */
+/** Modal sua metadata bai hat (doi ten, nghe si, doi album, thoi luong, anh PNG rieng, an/hien) */
 function openEditSongModal(song) {
   const backdrop = document.getElementById("modalBackdrop");
   const card = document.getElementById("modalCard");
+  const MAX_PNG_BYTES = 5 * 1024 * 1024;
 
   const albumChoices = state.adminAlbums.length ? state.adminAlbums : state.albums;
   const optionsHtml = [
@@ -757,7 +903,16 @@ function openEditSongModal(song) {
     ),
   ].join("");
 
+  let selectedPngFile = null;
+  let previewBlobUrl = "";
+  let removeExistingPng = false;
+  const existingCustomUrl = song.has_custom_cover && song.song_cover_url ? withMediaAuth(song.song_cover_url) : "";
+
   const close = () => {
+    if (previewBlobUrl) {
+      URL.revokeObjectURL(previewBlobUrl);
+      previewBlobUrl = "";
+    }
     backdrop.classList.add("hidden");
     card.classList.remove("modal-card-wide");
     card.innerHTML = "";
@@ -770,6 +925,18 @@ function openEditSongModal(song) {
       <button type="button" class="icon-btn" id="closeEditSongBtn">&times;</button>
     </div>
     <form id="editSongForm">
+      <div class="form-group">
+        <label class="form-label">Ảnh PNG cho bản nhạc</label>
+        <div class="dropzone" id="editSongPngDropzone">
+          <input type="file" id="editSongPngInput" accept=".png,image/png" class="hidden" />
+          <div class="dropzone-main" id="editSongPngMain"></div>
+          <div class="dropzone-sub" id="editSongPngSub"></div>
+          <div id="editSongPngPreviewWrap" class="hidden">
+            <img class="cover-preview-img" id="editSongPngPreviewImg" alt="Ảnh PNG của bản nhạc" />
+            <button type="button" class="btn btn-sm dropzone-clear-btn" id="editSongPngClearBtn"></button>
+          </div>
+        </div>
+      </div>
       <div class="form-group">
         <label class="form-label">Tên bài hát</label>
         <input class="form-input" name="title" required value="${escapeHtml(song.title)}" />
@@ -790,9 +957,98 @@ function openEditSongModal(song) {
         <input type="checkbox" name="is_public" ${song.is_public ? "checked" : ""} />
         <span>Công khai (Public)</span>
       </label>
-      <button type="submit" class="btn btn-primary" style="width:100%; border-radius:8px;">Lưu thay đổi</button>
+      <div class="upload-progress hidden" id="editSongPngProgress">
+        <div class="upload-progress-bar"><div class="upload-progress-fill" id="editSongPngProgressFill"></div></div>
+        <div class="upload-progress-text" id="editSongPngProgressText">0%</div>
+      </div>
+      <button type="submit" id="editSongSubmitBtn" class="btn btn-primary" style="width:100%; border-radius:8px;">Lưu thay đổi</button>
     </form>
   `;
+
+  const dropzone = card.querySelector("#editSongPngDropzone");
+  const fileInput = card.querySelector("#editSongPngInput");
+  const dropMain = card.querySelector("#editSongPngMain");
+  const dropSub = card.querySelector("#editSongPngSub");
+  const previewWrap = card.querySelector("#editSongPngPreviewWrap");
+  const previewImg = card.querySelector("#editSongPngPreviewImg");
+  const clearBtn = card.querySelector("#editSongPngClearBtn");
+  const submitBtn = card.querySelector("#editSongSubmitBtn");
+
+  const syncPngUI = () => {
+    if (selectedPngFile && previewBlobUrl) {
+      dropMain.textContent = selectedPngFile.name;
+      dropSub.textContent = `Ảnh PNG mới · ${formatBytes(selectedPngFile.size)}`;
+      previewImg.src = previewBlobUrl;
+      clearBtn.textContent = "Bỏ chọn ảnh mới";
+      clearBtn.classList.remove("btn-danger");
+      previewWrap.classList.remove("hidden");
+    } else if (!removeExistingPng && existingCustomUrl) {
+      dropMain.textContent = "Đang dùng ảnh PNG riêng (click hoặc kéo thả để thay)";
+      dropSub.textContent = "Chỉ hỗ trợ định dạng PNG ≤ 5MB";
+      previewImg.src = existingCustomUrl;
+      clearBtn.textContent = "Xóa ảnh PNG riêng";
+      clearBtn.classList.add("btn-danger");
+      previewWrap.classList.remove("hidden");
+    } else {
+      dropMain.textContent = "Kéo thả ảnh PNG cho bản nhạc vào đây";
+      dropSub.textContent = removeExistingPng
+        ? "Sẽ xóa ảnh PNG riêng khi lưu (quay về ảnh album nếu có)"
+        : "hoặc click để chọn (chỉ hỗ trợ PNG ≤ 5MB)";
+      previewImg.removeAttribute("src");
+      previewWrap.classList.add("hidden");
+    }
+  };
+
+  const pickPng = (file) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".png")) {
+      showToast("Chỉ hỗ trợ ảnh định dạng PNG (.png)", true);
+      return;
+    }
+    if (file.size > MAX_PNG_BYTES) {
+      showToast("Ảnh PNG vượt quá giới hạn 5MB", true);
+      return;
+    }
+    if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl);
+    selectedPngFile = file;
+    previewBlobUrl = URL.createObjectURL(file);
+    removeExistingPng = false;
+    syncPngUI();
+  };
+
+  dropzone.addEventListener("click", (e) => {
+    if (e.target.closest("#editSongPngClearBtn")) return;
+    fileInput.click();
+  });
+  fileInput.addEventListener("change", () => {
+    pickPng(fileInput.files[0]);
+    fileInput.value = "";
+  });
+  clearBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (selectedPngFile) {
+      selectedPngFile = null;
+      if (previewBlobUrl) {
+        URL.revokeObjectURL(previewBlobUrl);
+        previewBlobUrl = "";
+      }
+    } else if (existingCustomUrl) {
+      removeExistingPng = true;
+    }
+    syncPngUI();
+  });
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("drag-over");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("drag-over");
+    pickPng(e.dataTransfer.files[0]);
+  });
+
+  syncPngUI();
 
   card.querySelector("#closeEditSongBtn").addEventListener("click", close);
   backdrop.onclick = (e) => {
@@ -803,8 +1059,15 @@ function openEditSongModal(song) {
     e.preventDefault();
     const form = e.target;
     const rawAlbum = form.album_id.value;
+    const progressWrap = card.querySelector("#editSongPngProgress");
+    const progressFill = card.querySelector("#editSongPngProgressFill");
+    const progressText = card.querySelector("#editSongPngProgressText");
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Đang lưu...";
+
     try {
-      await api.updateSong(song.id, {
+      let updatedRes = await api.updateSong(song.id, {
         title: form.title.value.trim(),
         artist: form.artist.value.trim(),
         album_id: rawAlbum ? Number(rawAlbum) : null,
@@ -812,11 +1075,28 @@ function openEditSongModal(song) {
         duration: Number(form.duration.value) || 0,
         is_public: form.is_public.checked,
       });
+
+      if (selectedPngFile) {
+        progressWrap.classList.remove("hidden");
+        updatedRes = await api.uploadSongCover(song.id, selectedPngFile, (pct) => {
+          progressFill.style.width = `${pct}%`;
+          progressText.textContent = `Đang tải ảnh PNG: ${pct}%`;
+        });
+      } else if (removeExistingPng && song.has_custom_cover) {
+        updatedRes = await api.deleteSongCover(song.id);
+      }
+
+      if (updatedRes?.song) {
+        player.syncSongs([updatedRes.song]);
+      }
       showToast("Đã cập nhật bài hát");
       close();
       await loadLibrary();
     } catch (err) {
       showToast(err.message, true);
+      progressWrap.classList.add("hidden");
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Lưu thay đổi";
     }
   });
 

@@ -54,6 +54,10 @@ class Settings:
     rate_limit_auth_per_min: int
     rate_limit_api_per_min: int
 
+    # Cau hinh cookies cho yt-dlp (xac thuc YouTube chong loi anti-bot)
+    ytdlp_cookies_file: Path | None = None
+    ytdlp_cookies_from_browser: str = ""
+
 
 def load_settings() -> Settings:
     """Doc bien moi truong va chuyen sang doi tuong Settings."""
@@ -66,6 +70,16 @@ def load_settings() -> Settings:
     storage_path = Path(raw_storage_dir)
     if not storage_path.is_absolute():
         storage_path = (ROOT_DIR / storage_path).resolve()
+
+    # Chuan hoa duong dan file cookies yt-dlp (neu co cau hinh)
+    raw_cookies_file = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    cookies_file_path: Path | None = None
+    if raw_cookies_file:
+        cookies_file_path = Path(raw_cookies_file).expanduser()
+        if not cookies_file_path.is_absolute():
+            cookies_file_path = (ROOT_DIR / cookies_file_path).resolve()
+
+    cookies_from_browser = os.getenv("YTDLP_COOKIES_FROM_BROWSER", "").strip()
 
     # Chuan hoa duong dan SQLite tuong doi de luon on dinh bat ke chay tu thu muc nao
     db_url = os.getenv("DATABASE_URL", "sqlite:///./data/local_playlist.db")
@@ -98,6 +112,8 @@ def load_settings() -> Settings:
         r2_bucket_name=os.getenv("R2_BUCKET_NAME", "local-playlist-media").strip(),
         rate_limit_auth_per_min=int(os.getenv("RATE_LIMIT_AUTH_PER_MIN", "20")),
         rate_limit_api_per_min=int(os.getenv("RATE_LIMIT_API_PER_MIN", "180")),
+        ytdlp_cookies_file=cookies_file_path,
+        ytdlp_cookies_from_browser=cookies_from_browser,
     )
 
 

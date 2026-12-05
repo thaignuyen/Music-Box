@@ -156,6 +156,7 @@ def get_admin_stats(_admin: dict = Depends(require_admin)) -> dict:
     limit_bytes = settings.max_storage_bytes
     used_percent = round((used_bytes / limit_bytes) * 100, 2) if limit_bytes > 0 else 0.0
 
+    now_utc = utc_now_iso()
     return {
         "albums": {
             "total": int(albums_stat.get("total") or 0),
@@ -182,6 +183,42 @@ def get_admin_stats(_admin: dict = Depends(require_admin)) -> dict:
             "used_percent": used_percent,
             "max_audio_mb": settings.max_audio_size_bytes // (1024 * 1024),
             "max_image_mb": settings.max_image_size_bytes // (1024 * 1024),
+        },
+        "cloudflare_usage": {
+            "month": now_utc[:7],
+            "day": now_utc[:10],
+            "zero_cost_guard_enabled": True,
+            "guard_status": "blocked" if used_bytes >= limit_bytes else ("warning" if used_percent >= 75 else "safe"),
+            "blocked_reasons": ["Dung lượng lưu trữ chạm trần cấu hình"] if used_bytes >= limit_bytes else [],
+            "r2_storage": {
+                "used_bytes": used_bytes,
+                "hard_cap_bytes": limit_bytes,
+                "free_tier_bytes": 10 * 1024 * 1024 * 1024,
+                "used_percent_of_cap": used_percent,
+                "used_percent_of_free_tier": round((used_bytes / (10 * 1024 * 1024 * 1024)) * 100, 2),
+            },
+            "r2_class_a_month": {
+                "used": 0,
+                "hard_cap": 900_000,
+                "free_tier": 1_000_000,
+                "used_percent_of_cap": 0.0,
+                "used_percent_of_free_tier": 0.0,
+            },
+            "r2_class_b_month": {
+                "used": 0,
+                "hard_cap": 9_000_000,
+                "free_tier": 10_000_000,
+                "used_percent_of_cap": 0.0,
+                "used_percent_of_free_tier": 0.0,
+            },
+            "r2_egress_month_bytes": 0,
+            "worker_requests_month": 0,
+            "worker_requests_today": {
+                "used": 0,
+                "hard_cap": 95_000,
+                "free_tier": 100_000,
+                "used_percent_of_cap": 0.0,
+            },
         },
     }
 

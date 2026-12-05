@@ -105,6 +105,10 @@ class Database:
                     conn.execute(
                         text("ALTER TABLE songs ADD COLUMN approval_status VARCHAR(20) NOT NULL DEFAULT 'approved'")
                     )
+                if "cover_path" not in song_cols:
+                    conn.execute(text("ALTER TABLE songs ADD COLUMN cover_path VARCHAR(300) DEFAULT NULL"))
+                if "cover_updated_at" not in song_cols:
+                    conn.execute(text("ALTER TABLE songs ADD COLUMN cover_updated_at VARCHAR(40) DEFAULT NULL"))
                 conn.execute(
                     text("CREATE INDEX IF NOT EXISTS idx_songs_approval ON songs (approval_status)")
                 )

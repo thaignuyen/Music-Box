@@ -18,6 +18,7 @@ from backend.security import (
     require_approved_user,
     utc_now_iso,
     validate_audio_upload,
+    validate_png_upload,
 )
 from backend.storage import storage
 from backend.url_importer import get_job_status, start_url_import_job
@@ -28,12 +29,18 @@ router = APIRouter(prefix="/api/songs", tags=["Songs"])
 def serialize_song(row: dict) -> dict:
     """
     Chuan hoa du lieu bai hat tra ve cho client.
-    Tuyet doi KHONG lo 'file_path' noi bo; chi cung cap API stream '/api/stream/{id}'.
+    Tuyet doi KHONG lo 'file_path' va 'cover_path' noi bo; chi cung cap API stream & media.
     """
     album_id = row.get("album_id")
     album_cover = row.get("album_cover_path")
     album_updated = row.get("album_updated_at") or ""
-    cover_url = f"/api/media/covers/{album_id}?v={album_updated}" if (album_id and album_cover) else None
+    album_cover_url = f"/api/media/covers/{album_id}?v={album_updated}" if (album_id and album_cover) else None
+
+    song_cover = row.get("cover_path")
+    song_cover_ver = row.get("cover_updated_at") or row.get("created_at") or ""
+    song_cover_url = f"/api/media/song-covers/{row['id']}?v={song_cover_ver}" if song_cover else None
+
+    cover_url = song_cover_url or album_cover_url
 
     return {
         "id": row["id"],
@@ -51,8 +58,29 @@ def serialize_song(row: dict) -> dict:
         "uploader_email": row.get("uploader_email"),
         "stream_url": f"/api/stream/{row['id']}",
         "cover_url": cover_url,
+        "song_cover_url": song_cover_url,
+        "has_custom_cover": bool(song_cover),
         "created_at": row["created_at"],
     }
+
+
+def _fetch_song_with_joins(song_id: int) -> dict | None:
+    """Doc day du thong tin 1 bai hat kem ten/anh bia album va thong tin nguoi upload."""
+    return db.fetch_one(
+        """
+        SELECT s.*,
+               a.title AS album_title,
+               a.cover_path AS album_cover_path,
+               a.updated_at AS album_updated_at,
+               u.username AS uploader_username,
+               u.email AS uploader_email
+        FROM songs s
+        LEFT JOIN albums a ON s.album_id = a.id
+        LEFT JOIN users u ON s.uploaded_by = u.id
+        WHERE s.id = :id
+        """,
+        {"id": song_id},
+    )
 
 
 def _current_storage_used() -> int:
@@ -145,7 +173,7 @@ def delete_my_upload(
 ) -> dict:
     """Cho phep thanh vien tu go bai hat dang cho duyet hoac bi tu choi cua chinh minh."""
     song = db.fetch_one(
-        "SELECT id, file_path, uploaded_by, approval_status FROM songs WHERE id = :id",
+        "SELECT id, file_path, cover_path, uploaded_by, approval_status FROM songs WHERE id = :id",
         {"id": song_id},
     )
     if not song:
@@ -160,6 +188,8 @@ def delete_my_upload(
 
     db.execute("DELETE FROM songs WHERE id = :id", {"id": song_id})
     storage.delete_object(song["file_path"])
+    if song.get("cover_path"):
+        storage.delete_object(song["cover_path"])
     return {"message": "Da go bai hat thanh cong", "deleted_id": song_id}
 
 
@@ -415,16 +445,78 @@ def update_song(
     return {"song": serialize_song(updated)}
 
 
+@router.post("/{song_id}/cover")
+async def upload_song_cover(
+    song_id: int,
+    file: UploadFile = File(...),
+    _admin: dict = Depends(require_admin),
+) -> dict:
+    """Upload hoac thay the anh PNG rieng cho mot bai hat (chi Admin, bat buoc dinh dang PNG)."""
+    song = db.fetch_one("SELECT id, cover_path FROM songs WHERE id = :id", {"id": song_id})
+    if not song:
+        raise HTTPException(status_code=404, detail="Khong tim thay bai hat")
+
+    data = await file.read()
+    ext, mime = validate_png_upload(file.filename or "", file.content_type, data)
+
+    if _current_storage_used() + len(data) > settings.max_storage_bytes:
+        raise HTTPException(status_code=507, detail="Kho luu tru da dat gioi han dung luong 5GB")
+
+    new_key = generate_storage_key("covers", ext)
+    storage.put_object(new_key, data, mime)
+
+    try:
+        db.execute(
+            "UPDATE songs SET cover_path = :cp, cover_updated_at = :u WHERE id = :id",
+            {"cp": new_key, "u": utc_now_iso(), "id": song_id},
+        )
+    except Exception:
+        storage.delete_object(new_key)
+        raise
+
+    old_key = song.get("cover_path")
+    if old_key and old_key != new_key:
+        storage.delete_object(old_key)
+
+    updated = _fetch_song_with_joins(song_id)
+    assert updated is not None
+    return {"song": serialize_song(updated)}
+
+
+@router.delete("/{song_id}/cover")
+def delete_song_cover(
+    song_id: int,
+    _admin: dict = Depends(require_admin),
+) -> dict:
+    """Xoa anh PNG rieng cua bai hat (quay ve dung anh bia album neu co) - chi Admin."""
+    song = db.fetch_one("SELECT id, cover_path FROM songs WHERE id = :id", {"id": song_id})
+    if not song:
+        raise HTTPException(status_code=404, detail="Khong tim thay bai hat")
+
+    db.execute(
+        "UPDATE songs SET cover_path = NULL, cover_updated_at = NULL WHERE id = :id",
+        {"id": song_id},
+    )
+    if song.get("cover_path"):
+        storage.delete_object(song["cover_path"])
+
+    updated = _fetch_song_with_joins(song_id)
+    assert updated is not None
+    return {"song": serialize_song(updated)}
+
+
 @router.delete("/{song_id}")
 def delete_song(
     song_id: int,
     _admin: dict = Depends(require_admin),
 ) -> dict:
-    """Xoa bai hat khoi Database va xoa file nhac goc tren Cloudflare R2 / Storage (chi Admin)."""
-    song = db.fetch_one("SELECT id, file_path FROM songs WHERE id = :id", {"id": song_id})
+    """Xoa bai hat khoi Database va xoa file nhac + anh PNG rieng tren Cloudflare R2 / Storage (chi Admin)."""
+    song = db.fetch_one("SELECT id, file_path, cover_path FROM songs WHERE id = :id", {"id": song_id})
     if not song:
         raise HTTPException(status_code=404, detail="Khong tim thay bai hat")
 
     db.execute("DELETE FROM songs WHERE id = :id", {"id": song_id})
     storage.delete_object(song["file_path"])
+    if song.get("cover_path"):
+        storage.delete_object(song["cover_path"])
     return {"message": "Da xoa bai hat thanh cong", "deleted_id": song_id}

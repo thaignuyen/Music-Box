@@ -107,11 +107,14 @@ def get_album_detail(
     )
 
     album["song_count"] = len(songs)
-    cover_url = f"/api/media/covers/{album['id']}?v={album['updated_at']}" if album.get("cover_path") else None
+    album_cover_url = f"/api/media/covers/{album['id']}?v={album['updated_at']}" if album.get("cover_path") else None
 
-    return {
-        "album": serialize_album(album),
-        "songs": [
+    serialized_songs = []
+    for s in songs:
+        song_cover = s.get("cover_path")
+        song_cover_ver = s.get("cover_updated_at") or s.get("created_at") or ""
+        song_cover_url = f"/api/media/song-covers/{s['id']}?v={song_cover_ver}" if song_cover else None
+        serialized_songs.append(
             {
                 "id": s["id"],
                 "album_id": s["album_id"],
@@ -123,11 +126,16 @@ def get_album_detail(
                 "file_size": int(s["file_size"]),
                 "is_public": bool(s["is_public"]),
                 "stream_url": f"/api/stream/{s['id']}",
-                "cover_url": cover_url,
+                "cover_url": song_cover_url or album_cover_url,
+                "song_cover_url": song_cover_url,
+                "has_custom_cover": bool(song_cover),
                 "created_at": s["created_at"],
             }
-            for s in songs
-        ],
+        )
+
+    return {
+        "album": serialize_album(album),
+        "songs": serialized_songs,
     }
 
 
